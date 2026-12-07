@@ -20,7 +20,30 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `*` when there are unsaved changes, and New, Open and closing the
   window ask whether to save first. Ctrl+S saves.
 
+- **Menu bar** (File / Edit / View / Help) with keyboard shortcuts shown
+  next to each item: Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+P,
+  Ctrl+Q, Ctrl+Z, Ctrl+Y (Cmd on macOS). A slim row next to the view tabs
+  keeps Undo, Redo, Save and Print one click away.
+- **Print & PDF dialog** with paper size, margins and chart square size
+  (with mm readouts) and a live chart page count, replacing the print
+  controls that sat in the toolbar.
+- **Settings remembered between launches:** window size and position,
+  print settings, crochet gauge and relax passes.
+- **Recent files:** File > Open Recent, and a "Recent patterns" list in
+  the New Pattern picker.
+- **About window** and Help menu links to the user guide and the issue
+  tracker.
+- **A new look:** a dark theme taken from the app icon (near-black, plum
+  greys, thread-red accent), with rounded corners and roomier spacing.
+  Text colors are checked against WCAG AA contrast in a test.
+- **Example patterns** for cross stitch, knitting, quilting and fuse beads
+  in `examples/`, with a test that opens every example.
+
 ### Changed
+- Exports (PDF, SVG, legend, OBJ) default to the pattern's own name and
+  folder instead of `chart.svg`/`pattern.pdf` in the working directory.
+- View tabs use plain text labels instead of emoji, which some systems
+  showed as empty boxes.
 - Save on a never-saved pattern asks where to save, suggesting a file
   name from the pattern's name. Save As and Open start in the current
   file's folder.

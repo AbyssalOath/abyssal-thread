@@ -15,7 +15,7 @@ The goal is simple: make custom pattern creation accessible, intuitive, and free
 ## What it does
 
 Pick a craft when you start a new pattern (the **New Pattern** picker opens
-on launch, and from **New...** in the toolbar), then start from a blank
+on launch, and from **File > New Pattern...**), then start from a blank
 chart, a picture, typed text, or an existing file. The craft is saved with
 the pattern, so opening a file always puts you back in the right craft.
 
@@ -69,6 +69,19 @@ knit/purl or cable symbols yet), and Pixelhobby, latch hook, macrame and
 pixel art use free colors (named, with hex codes) rather than a
 manufacturer's color numbers.
 
+### Getting around
+
+- **Menus:** File (new, open, recent files, save, export, print), Edit
+  (undo/redo), View (switch tabs) and Help (user guide, report a problem,
+  updates). Common shortcuts: Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+P,
+  Ctrl+Z / Ctrl+Y (Cmd on macOS).
+- **Print & PDF** (Ctrl+P): choose paper, margins and chart square size,
+  see how many pages the chart will take, then print or save the PDF.
+- **Remembers your setup:** window size, print settings, crochet gauge and
+  recent files carry over between launches.
+- **Examples:** [`examples/`](examples/) has a starter pattern for
+  crochet, cross stitch, knitting, quilting and fuse beads.
+
 ## Project Philosophy
 
 Abyssal Thread is built around the idea that creating custom patterns should not require expensive software, paid feature unlocks, or unnecessarily complicated workflows.
@@ -119,7 +132,7 @@ first time you run one - this is expected, not a sign anything's wrong:
 
 Once installed, the app checks for new releases on startup and offers to
 open the release page or download-and-run the new installer directly -
-see "Check for Updates" in the toolbar to check manually at any time.
+use **Help > Check for Updates** to check manually at any time.
 
 ### Build from source
 

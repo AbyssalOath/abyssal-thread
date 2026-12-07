@@ -1,0 +1,25 @@
+# Example fuse-bead pattern: a 13x13 mushroom in Perler midi beads.
+# Switch the craft or bead brand in the chart editor's side panel to
+# see it re-matched to Hama or Artkal colors.
+PATTERN: Mushroom
+CRAFT: fuse-beads
+FABRIC: 5.08 ffffff
+THREAD 1: Perler 80-19018 323234 K 2 Black
+THREAD 2: Perler 80-19005 b0353c R 2 Red
+THREAD 3: Perler 80-19001 eaefee W 2 White
+THREAD 4: Perler 80-15239 c8b693 T 2 Mocha
+BOARD: 29x29
+XSTITCH: 13x13
+ROW 1: . . . . 1 1 1 1 1 . . . .
+ROW 2: . . 1 1 2 2 2 2 2 1 1 . .
+ROW 3: . 1 2 2 3 3 2 2 2 2 2 1 .
+ROW 4: . 1 2 3 3 3 3 2 2 3 3 1 .
+ROW 5: 1 2 2 3 3 3 2 2 3 3 3 2 1
+ROW 6: 1 2 2 2 3 2 2 2 2 3 2 2 1
+ROW 7: 1 2 2 2 2 2 2 2 2 2 2 2 1
+ROW 8: . 1 1 1 1 1 1 1 1 1 1 1 .
+ROW 9: . . . 1 4 4 4 4 4 1 . . .
+ROW 10: . . . 1 4 1 4 1 4 1 . . .
+ROW 11: . . . 1 4 4 4 4 4 1 . . .
+ROW 12: . . . 1 4 4 4 4 4 1 . . .
+ROW 13: . . . . 1 1 1 1 1 . . . .

@@ -100,12 +100,35 @@ nothing underneath can be touched until the user picks Recover/Discard.
 A plain `egui::Window` with one card per `core::Craft` (label, blurb, and
 Blank / From picture / From text / Open file... buttons), shown on launch
 (unless an autosave is being recovered or a file was passed on the command
-line) and from the toolbar's **New...**. It returns `(Craft, Start)` and
-`GoblinApp::start_new_pattern` does the rest: a blank chart for a chart
-craft (`new_blank_chart`, sized and colored from the craft's profile) or a
-blank crochet canvas, then switches to the Image or Text tab for the
-picture/text starts. The picker doesn't set a mode - it just creates a
-pattern, and the craft comes from that pattern from then on.
+line) and from **File > New Pattern...**. Below the cards it lists up to
+five recent patterns that still exist. It returns a `Choice`: either
+`Start(Craft, Start)`, which `GoblinApp::start_new_pattern` handles (a
+blank chart for a chart craft, sized and colored from the craft's
+profile, or a blank crochet canvas, then the Image or Text tab for the
+picture/text starts), or `OpenRecent(path)`. The picker doesn't set a mode
+- it just creates a pattern, and the craft comes from that pattern from
+then on.
+
+## Menus, shortcuts and dialogs (`gui/mod.rs`)
+
+The top panel is an `egui::menu::bar` (File / Edit / View / Help); the
+view-tabs row has a right-aligned Undo / Redo / Save / Print group. Menu
+items, those buttons, keyboard shortcuts (the `shortcuts` module) and the
+Print & PDF dialog all produce a `UiAction`, collected while drawing and
+run once per frame by `GoblinApp::handle`. Anything that would replace or
+close the pattern goes through `request`, which shows the "save changes?"
+prompt first when there are unsaved changes. Shortcuts with Shift are
+checked before their plain versions because `consume_shortcut` ignores an
+extra Shift. Undo/redo shortcuts are skipped while a text field has focus.
+
+## `theme.rs` and `settings.rs`
+
+`theme::apply` installs the dark style (colors from the app icon) and pins
+the app to dark mode. `settings::Settings` is what's remembered between
+launches through eframe's storage (the `persistence` feature): print
+settings, crochet gauge, relax passes and recent files. Every field has a
+default (`#[serde(default)]`) and `sanitized` clamps hand-edited values, so
+old or damaged settings files still load.
 
 ## `crossstitch_grid.rs` - the chart editor and Materials tab
 

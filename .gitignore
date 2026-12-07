@@ -1,3 +1,5 @@
 /target
 
 *.cgp
+# ...except the bundled examples (checked by a test).
+!examples/*.cgp

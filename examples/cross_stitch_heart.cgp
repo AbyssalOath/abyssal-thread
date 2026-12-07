@@ -1,0 +1,78 @@
+# Example cross-stitch chart: a small heart on 14-count Aida.
+# Full stitches, two three-quarter stitches and a backstitch outline
+# in DMC floss. Open it from File > Open, or the New Pattern picker.
+PATTERN: Little heart
+CRAFT: cross-stitch
+FABRIC: 14 ffffff
+THREAD 1: DMC 321 c72b3b X 2 Red
+THREAD 2: DMC 3326 fbadb4 o 2 Rose - Light
+THREAD 3: DMC 310 000000 # 2 Black
+XSTITCH: 15x14
+ROW 1: . . . . . . . . . . . . . . .
+ROW 2: . . . . . . . . . . . . . . .
+ROW 3: . . 1 1 1 . . . . . 1 1 1 . .
+ROW 4: . 1 1 2 2 1 . . . 1 1 1 1 1 .
+ROW 5: . 1 2 2 1 1 1 . 1 1 1 1 1 1 .
+ROW 6: . 1 1 1 1 1 1 1 1 1 1 1 1 1 .
+ROW 7: . 1 1 1 1 1 1 1 1 1 1 1 1 1 .
+ROW 8: . . 1 1 1 1 1 1 1 1 1 1 1 . .
+ROW 9: . . . 1 1 1 1 1 1 1 1 1 . . .
+ROW 10: . . . . 1 1 1 1 1 1 1 . . . .
+ROW 11: . . . . . 1 1 1 1 1 . . . . .
+ROW 12: . . . . . . 1 1 1 . . . . . .
+ROW 13: . . . . . . . 1 . . . . . . .
+ROW 14: . . . . . . . . . . . . . . .
+SPLIT: 2 3 / . 1
+SPLIT: 6 3 \ 1 .
+SPLIT: 10 3 / . 1
+SPLIT: 14 3 \ 1 .
+SPLIT: 7 13 \ . 1
+SPLIT: 9 13 / 1 .
+BACK: 2 2 3 2 3
+BACK: 3 2 4 2 3
+BACK: 4 2 5 2 3
+BACK: 10 2 11 2 3
+BACK: 11 2 12 2 3
+BACK: 12 2 13 2 3
+BACK: 1 3 1 4 3
+BACK: 6 3 6 4 3
+BACK: 9 3 9 4 3
+BACK: 14 3 14 4 3
+BACK: 1 4 1 5 3
+BACK: 6 4 7 4 3
+BACK: 7 4 7 5 3
+BACK: 8 4 9 4 3
+BACK: 8 4 8 5 3
+BACK: 14 4 14 5 3
+BACK: 1 5 1 6 3
+BACK: 7 5 8 5 3
+BACK: 14 5 14 6 3
+BACK: 1 7 2 7 3
+BACK: 1 6 1 7 3
+BACK: 13 7 14 7 3
+BACK: 14 6 14 7 3
+BACK: 2 8 3 8 3
+BACK: 2 7 2 8 3
+BACK: 12 8 13 8 3
+BACK: 13 7 13 8 3
+BACK: 3 9 4 9 3
+BACK: 3 8 3 9 3
+BACK: 11 9 12 9 3
+BACK: 12 8 12 9 3
+BACK: 4 10 5 10 3
+BACK: 4 9 4 10 3
+BACK: 10 10 11 10 3
+BACK: 11 9 11 10 3
+BACK: 5 11 6 11 3
+BACK: 5 10 5 11 3
+BACK: 9 11 10 11 3
+BACK: 10 10 10 11 3
+BACK: 6 11 6 12 3
+BACK: 9 11 9 12 3
+BACK: 7 13 8 13 3
+BACK: 1 3 2 2 3
+BACK: 5 2 6 3 3
+BACK: 9 3 10 2 3
+BACK: 13 2 14 3 3
+BACK: 6 12 7 13 3
+BACK: 8 13 9 12 3

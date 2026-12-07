@@ -17,7 +17,9 @@ pub mod grid;
 pub mod image_import;
 pub mod new_pattern;
 pub mod recent_colors;
+pub mod settings;
 pub mod text_import;
+pub mod theme;
 pub mod viewport;
 
 use abyssal_thread_core::{Craft, StitchGraph};
@@ -162,12 +164,14 @@ enum ViewMode {
 /// Something the person asked for that would replace or close the
 /// current pattern, held while the "save changes?" prompt is up (see
 /// `GoblinApp::request`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingAction {
     /// Show the New Pattern picker.
     New,
     /// Show the Open file dialog.
     Open,
+    /// Open this file (File > Open Recent).
+    OpenPath(PathBuf),
     /// Close the window.
     Close,
 }
@@ -180,6 +184,67 @@ enum UnsavedChoice {
 }
 
 const APP_TITLE: &str = "Abyssal Thread";
+const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// Something picked from the menu bar, the quick-action buttons, a
+/// keyboard shortcut or the print dialog. Collected while drawing and
+/// handled once per frame by `GoblinApp::handle`.
+#[derive(Clone, Debug)]
+enum UiAction {
+    New,
+    Open,
+    OpenRecent(PathBuf),
+    ClearRecent,
+    Save,
+    SaveAs,
+    ExportSvg,
+    ExportObj,
+    ExportLegend,
+    ExportPdf,
+    Print,
+    PrintDialog,
+    Undo,
+    Redo,
+    Quit,
+    CheckUpdates,
+    About,
+}
+
+/// Keyboard shortcuts, shown next to their menu items. Ctrl on
+/// Windows/Linux, Cmd on macOS.
+mod shortcuts {
+    use eframe::egui::{Key, KeyboardShortcut, Modifiers};
+    const CMD: Modifiers = Modifiers::COMMAND;
+    const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+    pub const NEW: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::N);
+    pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::O);
+    pub const SAVE: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::S);
+    pub const SAVE_AS: KeyboardShortcut = KeyboardShortcut::new(CMD_SHIFT, Key::S);
+    pub const PRINT: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::P);
+    pub const QUIT: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::Q);
+    pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::Z);
+    pub const REDO: KeyboardShortcut = KeyboardShortcut::new(CMD_SHIFT, Key::Z);
+    pub const REDO_ALT: KeyboardShortcut = KeyboardShortcut::new(CMD, Key::Y);
+}
+
+/// A menu entry with an optional shortcut hint; closes the menu when
+/// clicked. Returns whether it was clicked.
+fn menu_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    shortcut: Option<&egui::KeyboardShortcut>,
+    enabled: bool,
+) -> bool {
+    let mut button = egui::Button::new(label);
+    if let Some(sc) = shortcut {
+        button = button.shortcut_text(ui.ctx().format_shortcut(sc));
+    }
+    let clicked = ui.add_enabled(enabled, button).clicked();
+    if clicked {
+        ui.close_menu();
+    }
+    clicked
+}
 
 /// Decodes the bundled app icon into the RGBA form `eframe`'s window/
 /// taskbar icon needs. `include_bytes!` (not a runtime file read) because
@@ -204,26 +269,38 @@ fn load_app_icon() -> egui::IconData {
 }
 
 pub fn run(initial_input: Option<PathBuf>) -> anyhow::Result<()> {
-    let mut app = GoblinApp::default();
-    if let Some(path) = initial_input {
-        // An explicitly-requested file takes precedence over offering to
-        // recover the autosave - the person told us exactly what they
-        // want open.
-        app.pending_recovery = None;
-        app.show_new_pattern = false;
-        app.open_file(path);
-    }
-
     let native_options = eframe::NativeOptions {
+        // eframe restores the last window size/position (the
+        // `persistence` feature); these apply on first launch.
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
-            .with_icon(load_app_icon()),
+            .with_icon(load_app_icon())
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
         "abyssal-thread",
         native_options,
-        Box::new(|_cc| Ok(Box::new(app))),
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            let mut app = GoblinApp::default();
+            if let Some(saved) = cc
+                .storage
+                .and_then(|s| eframe::get_value::<settings::Settings>(s, settings::KEY))
+            {
+                app.apply_settings(saved.sanitized());
+            }
+            if let Some(path) = initial_input {
+                // An explicitly-requested file takes precedence over
+                // offering to recover the autosave - the person told us
+                // exactly what they want open.
+                app.pending_recovery = None;
+                app.show_new_pattern = false;
+                app.open_file(path);
+            }
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("gui error: {e}"))
 }
@@ -288,8 +365,15 @@ pub struct GoblinApp {
     export_legend_path: String,
     export_pdf_path: String,
     print_cell_size_in: f32,
-    print_page_size: crate::print::PageSize,
+    paper: settings::Paper,
     print_margin_in: f32,
+    /// Most recently opened/saved files, most recent first (remembered
+    /// between launches - see `settings`).
+    recent_files: Vec<PathBuf>,
+    show_print_dialog: bool,
+    show_about: bool,
+    /// The app icon as a texture for the About window, made on first use.
+    about_icon: Option<egui::TextureHandle>,
     /// Swatch gauge for shaped patterns: stitches/rows per 4 inches, fed
     /// into `abyssal_thread_layout::Gauge` and threaded through
     /// `layout_ring`/`analyze_tension` in `recompile_from_dsl`. Mirrors the
@@ -353,6 +437,7 @@ impl Default for GoblinApp {
         let blank_grid = abyssal_thread_core::ColorGrid::new(20, 20, [255, 255, 255]);
         let blank_dsl = abyssal_thread_lang::color_grid_to_dsl(Some("untitled"), &blank_grid);
 
+        let defaults = settings::Settings::default();
         let mut app = Self {
             view_mode: ViewMode::Grid,
             dsl_source: blank_dsl,
@@ -379,24 +464,20 @@ impl Default for GoblinApp {
             pending_action: None,
             close_confirmed: false,
             window_title: String::new(),
-            export_svg_path: "chart.svg".to_string(),
-            export_obj_path: "armature.obj".to_string(),
-            export_legend_path: "legend.txt".to_string(),
-            export_pdf_path: "pattern.pdf".to_string(),
-            // A common cross-stitch/graphgan print size - big enough to
-            // mark off with a pencil while working, small enough that a
-            // typical pattern doesn't explode into dozens of pages.
-            print_cell_size_in: 0.10,
-            print_page_size: crate::print::PageSize::US_LETTER,
-            print_margin_in: 0.5,
-            // Matches `abyssal_thread_layout::Gauge::default()` (a no-op
-            // relative to the old hardcoded-only behavior) and the same
-            // "typical worsted weight" starting point used by the
-            // colorwork gauge fields elsewhere in the GUI.
-            shaped_gauge_sts_per_4in: abyssal_thread_layout::REFERENCE_STS_PER_4IN,
-            shaped_gauge_rows_per_4in: abyssal_thread_layout::REFERENCE_ROWS_PER_4IN,
-            // Matches the CLI build command's `--relax-iterations` default.
-            shaped_relax_iterations: 20,
+            export_svg_path: String::new(),
+            export_obj_path: String::new(),
+            export_legend_path: String::new(),
+            export_pdf_path: String::new(),
+            print_cell_size_in: defaults.print_cell_size_in,
+            paper: defaults.paper,
+            print_margin_in: defaults.print_margin_in,
+            recent_files: Vec::new(),
+            show_print_dialog: false,
+            show_about: false,
+            about_icon: None,
+            shaped_gauge_sts_per_4in: defaults.shaped_gauge_sts_per_4in,
+            shaped_gauge_rows_per_4in: defaults.shaped_gauge_rows_per_4in,
+            shaped_relax_iterations: defaults.shaped_relax_iterations,
             compile_warnings: Vec::new(),
             recent_colors: recent_colors::RecentColors::default(),
             pending_recovery: None,
@@ -614,7 +695,9 @@ impl GoblinApp {
                 _ => dialog.add_filter("Pattern", &["cgp"]),
             };
             if let Some(path) = dialog.pick_file() {
-                self.open_file(path);
+                if !self.open_file(path) {
+                    self.show_new_pattern = true;
+                }
             } else {
                 self.show_new_pattern = true;
             }
@@ -780,6 +863,9 @@ impl GoblinApp {
         match action {
             PendingAction::New => self.show_new_pattern = true,
             PendingAction::Open => self.open_dialog(),
+            PendingAction::OpenPath(path) => {
+                self.open_file(path);
+            }
             PendingAction::Close => {
                 self.close_confirmed = true;
                 clear_autosave();
@@ -801,14 +887,16 @@ impl GoblinApp {
         }
     }
 
-    /// Opens a `.cgp` or `.oxs` file as the current document. On a read
-    /// or OXS error the current pattern is left untouched.
-    fn open_file(&mut self, path: PathBuf) {
+    /// Opens a `.cgp` or `.oxs` file as the current document and returns
+    /// whether it opened. On a read or OXS error the current pattern is
+    /// left untouched (and an unreadable file leaves the recent list).
+    fn open_file(&mut self, path: PathBuf) -> bool {
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
                 self.status = format!("couldn't read {}: {e}", path.display());
-                return;
+                self.recent_files.retain(|p| p != &path);
+                return false;
             }
         };
         let is_oxs = path
@@ -816,13 +904,15 @@ impl GoblinApp {
             .is_some_and(|e| e.eq_ignore_ascii_case("oxs"));
         if is_oxs {
             if !self.load_oxs(&path, &text) {
-                return;
+                return false;
             }
         } else {
             self.dsl_source = text;
             self.recompile_from_dsl();
         }
+        settings::push_recent(&mut self.recent_files, &path);
         self.mark_new_document(Some(path));
+        true
     }
 
     /// Loads OXS text into the chart editor. Returns whether it parsed.
@@ -852,16 +942,16 @@ impl GoblinApp {
 
     /// Saves to the current file, asking where first if there isn't one.
     /// Returns whether the pattern was actually saved.
-    fn save(&mut self) -> bool {
+    fn save_document(&mut self) -> bool {
         match self.current_file.clone() {
             Some(path) => self.write_to(path),
-            None => self.save_as(),
+            None => self.save_document_as(),
         }
     }
 
     /// Asks where to save, then saves there. Returns whether it saved
     /// (false if the dialog was cancelled or the write failed).
-    fn save_as(&mut self) -> bool {
+    fn save_document_as(&mut self) -> bool {
         let mut dialog = rfd::FileDialog::new();
         dialog = if self.chart_supports_oxs() {
             dialog
@@ -918,6 +1008,7 @@ impl GoblinApp {
         match std::fs::write(&path, contents) {
             Ok(()) => {
                 self.status = format!("saved to {}", path.display());
+                settings::push_recent(&mut self.recent_files, &path);
                 self.current_file = Some(path);
                 self.saved_source = self.dsl_source.clone();
                 true
@@ -933,7 +1024,7 @@ impl GoblinApp {
     /// layer over the whole window swallows clicks meant for the app
     /// underneath while it's up.
     fn show_unsaved_prompt(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.pending_action else {
+        let Some(action) = self.pending_action.clone() else {
             return;
         };
         let screen = ctx.screen_rect();
@@ -948,7 +1039,7 @@ impl GoblinApp {
 
         let doing = match action {
             PendingAction::New => "starting a new pattern",
-            PendingAction::Open => "opening another file",
+            PendingAction::Open | PendingAction::OpenPath(_) => "opening another file",
             PendingAction::Close => "closing",
         };
         let question = format!(
@@ -990,11 +1081,295 @@ impl GoblinApp {
             Some(UnsavedChoice::Save) => {
                 // A cancelled Save As (or failed write) keeps the
                 // prompt up rather than carrying on and losing work.
-                if self.save() {
+                if self.save_document() {
                     self.pending_action = None;
                     self.perform(action, ctx);
                 }
             }
+        }
+    }
+
+    /// The settings worth remembering between launches.
+    fn settings(&self) -> settings::Settings {
+        settings::Settings {
+            print_cell_size_in: self.print_cell_size_in,
+            paper: self.paper,
+            print_margin_in: self.print_margin_in,
+            shaped_gauge_sts_per_4in: self.shaped_gauge_sts_per_4in,
+            shaped_gauge_rows_per_4in: self.shaped_gauge_rows_per_4in,
+            shaped_relax_iterations: self.shaped_relax_iterations,
+            recent_files: self.recent_files.clone(),
+        }
+    }
+
+    fn apply_settings(&mut self, s: settings::Settings) {
+        self.print_cell_size_in = s.print_cell_size_in;
+        self.paper = s.paper;
+        self.print_margin_in = s.print_margin_in;
+        self.shaped_gauge_sts_per_4in = s.shaped_gauge_sts_per_4in;
+        self.shaped_gauge_rows_per_4in = s.shaped_gauge_rows_per_4in;
+        self.shaped_relax_iterations = s.shaped_relax_iterations;
+        self.recent_files = s.recent_files;
+    }
+
+    /// The views available for the loaded pattern, in tab order.
+    fn tabs(&self) -> Vec<(ViewMode, &'static str)> {
+        let is_chart = self.xstitch.is_some();
+        let mut tabs = Vec::new();
+        if is_chart {
+            tabs.push((ViewMode::Grid, "Chart"));
+        } else {
+            tabs.push((ViewMode::Grid, "Grid"));
+            tabs.push((ViewMode::Viewport3D, "3D"));
+        }
+        tabs.push((ViewMode::Dsl, if is_chart { "Source" } else { "DSL" }));
+        tabs.push((ViewMode::ImageImport, "Image import"));
+        tabs.push((ViewMode::TextImport, "Text"));
+        if is_chart {
+            tabs.push((ViewMode::Materials, "Materials"));
+        }
+        tabs
+    }
+
+    /// A save dialog for an export, defaulting to the pattern's own name
+    /// (`<name><suffix>.<ext>`) in the pattern file's folder.
+    fn export_dialog(&self, filter: &str, ext: &str, suffix: &str) -> rfd::FileDialog {
+        let stem = self
+            .current_file
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_stem_for(self.pattern_name.as_deref()));
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter(filter, &[ext])
+            .set_file_name(format!("{stem}{suffix}.{ext}"));
+        if let Some(dir) = self.current_file.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog
+    }
+
+    fn handle(&mut self, action: UiAction, ctx: &egui::Context) {
+        match action {
+            UiAction::New => self.request(PendingAction::New, ctx),
+            UiAction::Open => self.request(PendingAction::Open, ctx),
+            UiAction::OpenRecent(path) => self.request(PendingAction::OpenPath(path), ctx),
+            UiAction::ClearRecent => self.recent_files.clear(),
+            UiAction::Save => {
+                self.save_document();
+            }
+            UiAction::SaveAs => {
+                self.save_document_as();
+            }
+            UiAction::ExportSvg => {
+                if let Some(p) = self.export_dialog("SVG image", "svg", "").save_file() {
+                    self.export_svg_path = p.display().to_string();
+                    self.export_svg();
+                }
+            }
+            UiAction::ExportObj => {
+                if let Some(p) = self.export_dialog("Wavefront OBJ", "obj", "").save_file() {
+                    self.export_obj_path = p.display().to_string();
+                    self.export_obj();
+                }
+            }
+            UiAction::ExportLegend => {
+                if let Some(p) = self.export_dialog("Text", "txt", " legend").save_file() {
+                    self.export_legend_path = p.display().to_string();
+                    self.export_legend();
+                }
+            }
+            UiAction::ExportPdf => {
+                if let Some(p) = self.export_dialog("PDF", "pdf", "").save_file() {
+                    self.export_pdf_path = p.display().to_string();
+                    self.export_pdf();
+                }
+            }
+            UiAction::Print => self.print_chart(),
+            UiAction::PrintDialog => self.show_print_dialog = true,
+            UiAction::Undo => self.undo(),
+            UiAction::Redo => self.redo(),
+            UiAction::Quit => self.request(PendingAction::Close, ctx),
+            UiAction::CheckUpdates => self.start_update_check(true),
+            UiAction::About => self.show_about = true,
+        }
+    }
+
+    /// Whether there's anything to export/print.
+    fn has_printable(&self) -> bool {
+        self.xstitch.is_some() || self.colorwork.is_some() || self.graph.is_some()
+    }
+
+    /// How the chart pages of the PDF will be tiled at the current print
+    /// settings - the same math the PDF generators use.
+    fn chart_page_plan(&self) -> Option<crate::print::TilingPlan> {
+        use crate::print::{compute_tiling, compute_tiling_rect};
+        let cell = self.print_cell_size_in * 25.4;
+        let page = self.paper.page_size();
+        let margin = self.print_margin_in * 25.4;
+        if let Some(state) = &self.xstitch {
+            let c = &state.chart;
+            return Some(compute_tiling_rect(
+                c.width,
+                c.height,
+                cell,
+                cell * c.fabric.cell_aspect(),
+                page,
+                margin,
+            ));
+        }
+        if let Some(state) = &self.colorwork {
+            return Some(compute_tiling(
+                state.grid.width,
+                state.grid.height,
+                cell,
+                page,
+                margin,
+            ));
+        }
+        let g = self.graph.as_ref()?;
+        let widest = g.rounds.iter().map(Vec::len).max().unwrap_or(0);
+        Some(compute_tiling(widest, g.rounds.len(), cell, page, margin))
+    }
+
+    /// File > Print: paper, margins and square size, a page count, and
+    /// the Print / Save PDF buttons.
+    fn print_dialog(&mut self, ctx: &egui::Context) -> Option<UiAction> {
+        if !self.show_print_dialog {
+            return None;
+        }
+        let plan = self.chart_page_plan();
+        let mut open = true;
+        let mut out = None;
+        egui::Window::new("Print & PDF")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Grid::new("print_settings")
+                    .num_columns(2)
+                    .spacing([16.0, 10.0])
+                    .show(ui, |ui| {
+                        ui.label("Paper");
+                        ui.horizontal(|ui| {
+                            for paper in [settings::Paper::Letter, settings::Paper::A4] {
+                                ui.radio_value(&mut self.paper, paper, paper.label());
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Chart square size");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.print_cell_size_in)
+                                    .range(0.1..=1.0)
+                                    .speed(0.01)
+                                    .suffix(" in"),
+                            );
+                            ui.weak(format!("{:.1} mm", self.print_cell_size_in * 25.4));
+                        });
+                        ui.end_row();
+
+                        ui.label("Margins");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.print_margin_in)
+                                    .range(0.1..=2.0)
+                                    .speed(0.01)
+                                    .suffix(" in"),
+                            );
+                            ui.weak(format!("{:.0} mm", self.print_margin_in * 25.4));
+                        });
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                match plan {
+                    Some(p) => {
+                        let n = p.pages_x * p.pages_y;
+                        ui.label(format!(
+                            "Chart: {n} page{} ({} across x {} down)",
+                            if n == 1 { "" } else { "s" },
+                            p.pages_x,
+                            p.pages_y
+                        ));
+                        ui.weak("Plus the color key, and instructions where the pattern has them.");
+                    }
+                    None => {
+                        ui.weak("Nothing to print yet.");
+                    }
+                }
+                ui.add_space(4.0);
+                ui.weak(
+                    "Tip: pick Color, not Grayscale or Black & White, in your printer's dialog.",
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(plan.is_some(), egui::Button::new("Print..."))
+                        .on_hover_text("Opens the PDF in your default viewer, ready to print.")
+                        .clicked()
+                    {
+                        out = Some(UiAction::Print);
+                    }
+                    if ui
+                        .add_enabled(plan.is_some(), egui::Button::new("Save PDF..."))
+                        .clicked()
+                    {
+                        out = Some(UiAction::ExportPdf);
+                    }
+                });
+            });
+        if !open {
+            self.show_print_dialog = false;
+        }
+        out
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let icon = self
+            .about_icon
+            .get_or_insert_with(|| {
+                let icon = load_app_icon();
+                ctx.load_texture(
+                    "about_icon",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+            .id();
+        let mut open = true;
+        egui::Window::new("About Abyssal Thread")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.image(egui::load::SizedTexture::new(
+                        icon,
+                        egui::vec2(112.0, 112.0),
+                    ));
+                    ui.add_space(4.0);
+                    ui.heading(APP_TITLE);
+                    ui.weak(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(6.0);
+                    ui.label(
+                        "A free, open-source pattern design studio\nfor crochet and other crafts.",
+                    );
+                    ui.add_space(6.0);
+                    ui.weak("Licensed under the GNU AGPL v3.0");
+                    ui.hyperlink_to("Source code and issues on GitHub", REPO_URL);
+                });
+            });
+        if !open {
+            self.show_about = false;
         }
     }
 
@@ -1106,7 +1481,7 @@ impl GoblinApp {
                 cell_mm,
                 &name,
                 Path::new(&self.export_pdf_path),
-                self.print_page_size,
+                self.paper.page_size(),
                 self.print_margin_in * 25.4,
             )
         } else if let Some(state) = &self.colorwork {
@@ -1115,7 +1490,7 @@ impl GoblinApp {
                 cell_mm,
                 &name,
                 Path::new(&self.export_pdf_path),
-                self.print_page_size,
+                self.paper.page_size(),
                 self.print_margin_in * 25.4,
                 instructions.as_deref(),
             )
@@ -1125,7 +1500,7 @@ impl GoblinApp {
                 cell_mm,
                 &name,
                 Path::new(&self.export_pdf_path),
-                self.print_page_size,
+                self.paper.page_size(),
                 self.print_margin_in * 25.4,
             )
         } else {
@@ -1155,7 +1530,7 @@ impl GoblinApp {
                 &state.chart,
                 cell_mm,
                 &name,
-                self.print_page_size,
+                self.paper.page_size(),
                 self.print_margin_in * 25.4,
             )
         } else if let Some(state) = &self.colorwork {
@@ -1163,7 +1538,7 @@ impl GoblinApp {
                 &state.grid,
                 cell_mm,
                 &name,
-                self.print_page_size,
+                self.paper.page_size(),
                 self.print_margin_in * 25.4,
                 instructions.as_deref(),
             )
@@ -1172,7 +1547,7 @@ impl GoblinApp {
                 g,
                 cell_mm,
                 &name,
-                self.print_page_size,
+                self.paper.page_size(),
                 self.print_margin_in * 25.4,
             )
         } else {
@@ -1279,6 +1654,10 @@ impl GoblinApp {
 }
 
 impl eframe::App for GoblinApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, settings::KEY, &self.settings());
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_confirmed {
             if self.pending_recovery.is_some() {
@@ -1336,150 +1715,155 @@ impl eframe::App for GoblinApp {
         self.poll_update_check();
         self.poll_update_download();
 
-        let undo_pressed =
-            ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z) && !i.modifiers.shift);
-        let redo_pressed = ctx.input(|i| {
-            i.modifiers.command
-                && ((i.key_pressed(egui::Key::Z) && i.modifiers.shift)
-                    || i.key_pressed(egui::Key::Y))
-        });
-        // A focused text field (the DSL box, a name field...) handles
-        // Ctrl+Z itself; also undoing the whole pattern on the same
-        // keypress would undo twice.
-        let shortcuts_live = !ctx.wants_keyboard_input() && self.pending_action.is_none();
-        if shortcuts_live && undo_pressed {
-            self.undo();
-        }
-        if shortcuts_live && redo_pressed {
-            self.redo();
-        }
-        let save_pressed =
-            ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::S));
-        if self.pending_action.is_none() && save_pressed {
-            self.save();
+        let mut action: Option<UiAction> = None;
+        if self.pending_action.is_none() {
+            // A focused text field (the DSL box, a name field...) handles
+            // Ctrl+Z itself; also undoing the whole pattern on the same
+            // keypress would undo twice.
+            let typing = ctx.wants_keyboard_input();
+            let pressed = |sc: &egui::KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(sc));
+            // Shift variants first: `consume_shortcut` ignores an extra
+            // Shift, so plain Ctrl+S would otherwise also catch Ctrl+Shift+S.
+            action = if pressed(&shortcuts::SAVE_AS) {
+                Some(UiAction::SaveAs)
+            } else if pressed(&shortcuts::SAVE) {
+                Some(UiAction::Save)
+            } else if pressed(&shortcuts::NEW) {
+                Some(UiAction::New)
+            } else if pressed(&shortcuts::OPEN) {
+                Some(UiAction::Open)
+            } else if pressed(&shortcuts::PRINT) {
+                Some(UiAction::PrintDialog)
+            } else if pressed(&shortcuts::QUIT) {
+                Some(UiAction::Quit)
+            } else if !typing && (pressed(&shortcuts::REDO) || pressed(&shortcuts::REDO_ALT)) {
+                Some(UiAction::Redo)
+            } else if !typing && pressed(&shortcuts::UNDO) {
+                Some(UiAction::Undo)
+            } else {
+                None
+            };
         }
 
         self.show_unsaved_prompt(ctx);
 
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!self.history.is_empty(), egui::Button::new("\u{21b6} Undo")).clicked() {
-                    self.undo();
-                }
-                if ui.add_enabled(!self.future.is_empty(), egui::Button::new("\u{21b7} Redo")).clicked() {
-                    self.redo();
-                }
-                ui.separator();
-
-                if ui.button("New...").clicked() {
-                    self.request(PendingAction::New, ctx);
-                }
-                if ui.button("Open...").clicked() {
-                    self.request(PendingAction::Open, ctx);
-                }
-                if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
-                    self.save();
-                }
-                if ui.button("Save As...").clicked() {
-                    self.save_as();
-                }
-                let file_label = ui.label(if self.is_dirty() {
-                    format!("{} (unsaved changes)", self.display_name())
-                } else {
-                    self.display_name()
+        let can_print = self.has_printable();
+        let can_obj = self.graph.is_some();
+        let can_legend = self.colorwork.is_some() || self.xstitch.is_some();
+        let can_undo = !self.history.is_empty();
+        let can_redo = !self.future.is_empty();
+        let checking = self.update_check_rx.is_some();
+        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if menu_item(ui, "New Pattern...", Some(&shortcuts::NEW), true) {
+                        action = Some(UiAction::New);
+                    }
+                    if menu_item(ui, "Open...", Some(&shortcuts::OPEN), true) {
+                        action = Some(UiAction::Open);
+                    }
+                    ui.add_enabled_ui(!self.recent_files.is_empty(), |ui| {
+                        ui.menu_button("Open Recent", |ui| {
+                            for path in &self.recent_files {
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.display().to_string());
+                                if ui
+                                    .button(name)
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                                {
+                                    ui.close_menu();
+                                    action = Some(UiAction::OpenRecent(path.clone()));
+                                }
+                            }
+                            ui.separator();
+                            if menu_item(ui, "Clear Recent", None, true) {
+                                action = Some(UiAction::ClearRecent);
+                            }
+                        });
+                    });
+                    ui.separator();
+                    if menu_item(ui, "Save", Some(&shortcuts::SAVE), true) {
+                        action = Some(UiAction::Save);
+                    }
+                    if menu_item(ui, "Save As...", Some(&shortcuts::SAVE_AS), true) {
+                        action = Some(UiAction::SaveAs);
+                    }
+                    ui.separator();
+                    ui.menu_button("Export", |ui| {
+                        if menu_item(ui, "PDF...", None, can_print) {
+                            action = Some(UiAction::ExportPdf);
+                        }
+                        if menu_item(ui, "SVG chart...", None, can_print) {
+                            action = Some(UiAction::ExportSvg);
+                        }
+                        if menu_item(ui, "Legend / materials list...", None, can_legend) {
+                            action = Some(UiAction::ExportLegend);
+                        }
+                        if menu_item(ui, "3D model (OBJ)...", None, can_obj) {
+                            action = Some(UiAction::ExportObj);
+                        }
+                    });
+                    if menu_item(ui, "Print...", Some(&shortcuts::PRINT), can_print) {
+                        action = Some(UiAction::PrintDialog);
+                    }
+                    ui.separator();
+                    if menu_item(ui, "Quit", Some(&shortcuts::QUIT), true) {
+                        action = Some(UiAction::Quit);
+                    }
                 });
-                if let Some(path) = &self.current_file {
-                    file_label.on_hover_text(path.display().to_string());
-                }
-                ui.separator();
+                ui.menu_button("Edit", |ui| {
+                    if menu_item(ui, "Undo", Some(&shortcuts::UNDO), can_undo) {
+                        action = Some(UiAction::Undo);
+                    }
+                    if menu_item(ui, "Redo", Some(&shortcuts::REDO), can_redo) {
+                        action = Some(UiAction::Redo);
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    for (mode, label) in self.tabs() {
+                        if ui.selectable_label(self.view_mode == mode, label).clicked() {
+                            self.view_mode = mode;
+                            ui.close_menu();
+                        }
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    if menu_item(ui, "User Guide (online)", None, true) {
+                        let _ = opener::open(format!("{REPO_URL}#readme"));
+                    }
+                    if menu_item(ui, "Report a Problem...", None, true) {
+                        let _ = opener::open(format!("{REPO_URL}/issues/new/choose"));
+                    }
+                    ui.separator();
+                    let label = if checking {
+                        "Checking for Updates..."
+                    } else {
+                        "Check for Updates"
+                    };
+                    if menu_item(ui, label, None, !checking) {
+                        action = Some(UiAction::CheckUpdates);
+                    }
+                    if menu_item(ui, "About Abyssal Thread", None, true) {
+                        action = Some(UiAction::About);
+                    }
+                });
 
-                if ui.button("Export SVG...").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("SVG", &["svg"])
-                        .set_file_name(&self.export_svg_path)
-                        .save_file()
-                    {
-                        self.export_svg_path = path.display().to_string();
-                        self.export_svg();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.is_dirty() {
+                        ui.label(
+                            egui::RichText::new("unsaved changes")
+                                .color(theme::ASH)
+                                .small(),
+                        );
                     }
-                }
-                if ui
-                    .add_enabled(self.graph.is_some(), egui::Button::new("Export OBJ..."))
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Wavefront OBJ", &["obj"])
-                        .set_file_name(&self.export_obj_path)
-                        .save_file()
-                    {
-                        self.export_obj_path = path.display().to_string();
-                        self.export_obj();
+                    let name = ui.label(egui::RichText::new(self.display_name()).strong());
+                    if let Some(path) = &self.current_file {
+                        name.on_hover_text(path.display().to_string());
                     }
-                }
-                if ui
-                    .add_enabled(
-                        self.colorwork.is_some() || self.xstitch.is_some(),
-                        egui::Button::new("Export legend..."),
-                    )
-                    .on_hover_text("Colorwork: hex/name legend for the current colors. Cross stitch: floss key and shopping list.")
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Text", &["txt"])
-                        .set_file_name(&self.export_legend_path)
-                        .save_file()
-                    {
-                        self.export_legend_path = path.display().to_string();
-                        self.export_legend();
-                    }
-                }
-                if ui
-                    .add_enabled(self.colorwork.is_some() || self.graph.is_some() || self.xstitch.is_some(), egui::Button::new("Export PDF..."))
-                    .on_hover_text("Multi-page tiled printable chart with a legend (and, for chart crafts, the color key and shopping list).")
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PDF", &["pdf"])
-                        .set_file_name(&self.export_pdf_path)
-                        .save_file()
-                    {
-                        self.export_pdf_path = path.display().to_string();
-                        self.export_pdf();
-                    }
-                }
-                ui.label("Print cell size:");
-                ui.add(
-                    egui::DragValue::new(&mut self.print_cell_size_in)
-                        .range(0.1..=1.0)
-                        .speed(0.01)
-                        .suffix(" in"),
-                );
-                ui.label("Page:");
-                ui.radio_value(&mut self.print_page_size, crate::print::PageSize::US_LETTER, "Letter");
-                ui.radio_value(&mut self.print_page_size, crate::print::PageSize::A4, "A4");
-                ui.label("Margin:");
-                ui.add(
-                    egui::DragValue::new(&mut self.print_margin_in)
-                        .range(0.1..=2.0)
-                        .speed(0.01)
-                        .suffix(" in"),
-                );
-                if ui
-                    .add_enabled(self.colorwork.is_some() || self.graph.is_some() || self.xstitch.is_some(), egui::Button::new("Print..."))
-                    .on_hover_text("Opens the pattern as a PDF in your default viewer, ready to print from there.")
-                    .clicked()
-                {
-                    self.print_chart();
-                }
-
-                ui.separator();
-                let checking = self.update_check_rx.is_some();
-                if ui
-                    .add_enabled(!checking, egui::Button::new(if checking { "Checking..." } else { "Check for Updates" }))
-                    .clicked()
-                {
-                    self.start_update_check(true);
-                }
+                });
             });
         });
 
@@ -1531,49 +1915,83 @@ impl eframe::App for GoblinApp {
         }
 
         if self.show_new_pattern {
-            if let Some((craft, start)) = new_pattern::show(ctx, &mut self.show_new_pattern) {
-                self.start_new_pattern(craft, start);
+            match new_pattern::show(ctx, &mut self.show_new_pattern, &self.recent_files) {
+                Some(new_pattern::Choice::Start(craft, start)) => {
+                    self.start_new_pattern(craft, start)
+                }
+                Some(new_pattern::Choice::OpenRecent(path)) => {
+                    if !self.open_file(path) {
+                        self.show_new_pattern = true;
+                    }
+                }
+                None => {}
             }
         }
+        if let Some(a) = self.print_dialog(ctx) {
+            action = Some(a);
+        }
+        self.about_window(ctx);
 
         // Any grid craft (cross stitch, beads, diamond painting...) uses
         // the chart editor rather than crochet's grid/3D views.
         let is_chart = self.xstitch.is_some();
         let craft_lower = self.craft.label().to_lowercase();
-        egui::TopBottomPanel::top("view_tabs").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(self.craft.label()).strong());
-                ui.separator();
-                if is_chart {
-                    ui.selectable_value(&mut self.view_mode, ViewMode::Grid, "\u{2716} Chart");
-                } else {
-                    ui.selectable_value(&mut self.view_mode, ViewMode::Grid, "\u{1F9F6} Grid");
-                    ui.selectable_value(&mut self.view_mode, ViewMode::Viewport3D, "\u{1F9CA} 3D");
-                }
-                ui.selectable_value(
-                    &mut self.view_mode,
-                    ViewMode::Dsl,
-                    if is_chart {
-                        "\u{1F4DD} Source"
-                    } else {
-                        "\u{1F4DD} DSL"
-                    },
-                );
-                ui.selectable_value(
-                    &mut self.view_mode,
-                    ViewMode::ImageImport,
-                    "\u{1F5BC} Image import",
-                );
-                ui.selectable_value(&mut self.view_mode, ViewMode::TextImport, "\u{1F524} Text");
-                if is_chart {
-                    ui.selectable_value(
-                        &mut self.view_mode,
-                        ViewMode::Materials,
-                        "\u{1F9FE} Materials",
+        let tabs = self.tabs();
+        let craft_label = self.craft.label();
+        let save_hint = format!("Save ({})", ctx.format_shortcut(&shortcuts::SAVE));
+        let print_hint = format!(
+            "Print settings and PDF ({})",
+            ctx.format_shortcut(&shortcuts::PRINT)
+        );
+        egui::TopBottomPanel::top("view_tabs")
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(10.0, 7.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(craft_label)
+                            .strong()
+                            .color(theme::THREAD_BRIGHT),
                     );
-                }
+                    ui.separator();
+                    for (mode, label) in tabs {
+                        ui.selectable_value(&mut self.view_mode, mode, label);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(can_print, egui::Button::new("Print..."))
+                            .on_hover_text(print_hint)
+                            .clicked()
+                        {
+                            action = Some(UiAction::PrintDialog);
+                        }
+                        if ui.button("Save").on_hover_text(save_hint).clicked() {
+                            action = Some(UiAction::Save);
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(can_redo, egui::Button::new("\u{21b7}"))
+                            .on_hover_text("Redo")
+                            .clicked()
+                        {
+                            action = Some(UiAction::Redo);
+                        }
+                        if ui
+                            .add_enabled(can_undo, egui::Button::new("\u{21b6}"))
+                            .on_hover_text("Undo")
+                            .clicked()
+                        {
+                            action = Some(UiAction::Undo);
+                        }
+                    });
+                });
             });
-        });
+
+        if let Some(a) = action {
+            self.handle(a, ctx);
+        }
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1607,7 +2025,7 @@ impl eframe::App for GoblinApp {
                     ui.separator();
                     let n = self.compile_warnings.len();
                     ui.colored_label(
-                        egui::Color32::from_rgb(200, 140, 0),
+                        theme::WARN,
                         format!("\u{26a0} {n} warning{}", if n == 1 { "" } else { "s" }),
                     )
                     .on_hover_text(self.compile_warnings.join("\n"));
@@ -1837,5 +2255,45 @@ mod tests {
         assert_eq!(file_stem_for(None), "pattern");
         assert_eq!(file_stem_for(Some("")), "pattern");
         assert_eq!(file_stem_for(Some("///")), "pattern");
+    }
+}
+
+/// Every file in the repo's `examples/` folder must open: chart crafts
+/// through the chart parser (and round-trip unchanged), crochet patterns
+/// through the DSL parser and evaluator - the same paths `open_file`
+/// takes. Keeps the examples from silently rotting as formats change.
+#[cfg(test)]
+mod example_tests {
+    use std::path::Path;
+
+    #[test]
+    fn bundled_examples_open() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).expect("examples/ exists") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("cgp") {
+                continue;
+            }
+            seen += 1;
+            let name = path.display();
+            let src = std::fs::read_to_string(&path).unwrap();
+            if abyssal_thread_crossstitch::is_chart_source(&src) {
+                let chart = abyssal_thread_crossstitch::parse_cgp(&src)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let again = abyssal_thread_crossstitch::to_cgp(&chart);
+                let reparsed = abyssal_thread_crossstitch::parse_cgp(&again).unwrap();
+                assert_eq!(
+                    abyssal_thread_crossstitch::to_cgp(&reparsed),
+                    again,
+                    "{name} doesn't round-trip"
+                );
+            } else {
+                let pattern = abyssal_thread_lang::parser::parse(&src)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                abyssal_thread_lang::eval::eval(&pattern).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+        }
+        assert!(seen >= 7, "expected the bundled examples, found {seen}");
     }
 }

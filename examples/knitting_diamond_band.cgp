@@ -1,0 +1,18 @@
+# Example knitting colorwork chart: a two-color diamond band, 24
+# stitches (four 6-stitch repeats) by 9 rows. No float is longer than
+# 4 stitches. See the Materials tab for row-by-row instructions.
+PATTERN: Diamond band
+CRAFT: knitting
+FABRIC: 5.5 ffffff 7.5
+THREAD 1: CUSTOM - 1f2a44 . 2 Charcoal #1f2a44
+THREAD 2: CUSTOM - f2ead8 X 2 Beige #f2ead8
+XSTITCH: 24x9
+ROW 1: 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+ROW 2: 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+ROW 3: 1 1 2 2 1 1 1 1 2 2 1 1 1 1 2 2 1 1 1 1 2 2 1 1
+ROW 4: 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1
+ROW 5: 2 1 1 1 1 2 2 1 1 1 1 2 2 1 1 1 1 2 2 1 1 1 1 2
+ROW 6: 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1 1 2 1
+ROW 7: 1 1 2 2 1 1 1 1 2 2 1 1 1 1 2 2 1 1 1 1 2 2 1 1
+ROW 8: 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+ROW 9: 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
