@@ -46,6 +46,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   again). Part stitches, backstitch and knots come along, flipped and
   rotated correctly, and pasting into another pattern adds any colors it's
   missing. Ctrl+A selects the whole chart, Esc clears the selection.
+- **Select, copy and paste on the crochet colorwork grid** too (Select
+  mode): copy, cut, paste, delete, flip and rotate, with the same
+  shortcuts. Crochet cells always hold a color, so Cut and Delete leave
+  the background (the grid's most-used color). Pasting into a filet chart
+  snaps colors to block or space.
+- **Edit menu** entries for Copy, Cut, Paste, Delete, Flip, Rotate and
+  Select all, for whichever grid or chart is open.
 - **Eyedropper:** a Pick tool in the chart editor and a Pick color mode in
   the crochet grid select the color you click; Alt+click does it from any
   tool.

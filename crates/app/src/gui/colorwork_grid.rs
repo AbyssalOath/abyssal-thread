@@ -14,10 +14,13 @@
 //! instead of via per-cell widgets. This is O(1) widgets regardless of
 //! grid size instead of O(width * height).
 
+use super::edit::{self, EditCommand, EditState};
 use abyssal_thread_core::ColorGrid;
+use abyssal_thread_crossstitch::Region;
 use abyssal_thread_imageimport::ResizeFilter;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use image::DynamicImage;
+use std::sync::Mutex;
 
 /// Zoom limits, in screen px per cell; 100% is `DEFAULT_CELL_PX`.
 const DEFAULT_CELL_PX: f32 = 14.0;
@@ -44,6 +47,105 @@ enum PaintMode {
     Bucket,
     /// Eyedropper: click a cell to select its color.
     Pick,
+    /// Drag a rectangle to copy, cut, move, flip or rotate.
+    Select,
+}
+
+/// A copied rectangle of a crochet grid.
+#[derive(Debug, Clone, PartialEq)]
+struct GridClip {
+    width: usize,
+    height: usize,
+    /// Row-major.
+    cells: Vec<[u8; 3]>,
+}
+
+impl GridClip {
+    /// The cells in `r` (clamped to the grid).
+    fn copy(grid: &ColorGrid, r: Region) -> Self {
+        let r = clamp(grid, r);
+        let mut cells = Vec::with_capacity(r.width * r.height);
+        for y in r.y..r.y + r.height {
+            for x in r.x..r.x + r.width {
+                cells.push(grid.get(x, y));
+            }
+        }
+        GridClip {
+            width: r.width,
+            height: r.height,
+            cells,
+        }
+    }
+
+    fn remapped(
+        &self,
+        new_w: usize,
+        new_h: usize,
+        to: impl Fn(usize, usize) -> (usize, usize),
+    ) -> Self {
+        let mut cells = vec![[0; 3]; new_w * new_h];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let (nx, ny) = to(x, y);
+                cells[ny * new_w + nx] = self.cells[y * self.width + x];
+            }
+        }
+        GridClip {
+            width: new_w,
+            height: new_h,
+            cells,
+        }
+    }
+
+    fn flipped_horizontally(&self) -> Self {
+        let w = self.width;
+        self.remapped(w, self.height, |x, y| (w - 1 - x, y))
+    }
+
+    fn flipped_vertically(&self) -> Self {
+        let h = self.height;
+        self.remapped(self.width, h, |x, y| (x, h - 1 - y))
+    }
+
+    fn rotated_clockwise(&self) -> Self {
+        let h = self.height;
+        self.remapped(h, self.width, |x, y| (h - 1 - y, x))
+    }
+}
+
+fn clamp(grid: &ColorGrid, r: Region) -> Region {
+    let (x, y) = (r.x.min(grid.width), r.y.min(grid.height));
+    Region {
+        x,
+        y,
+        width: r.width.min(grid.width - x),
+        height: r.height.min(grid.height - y),
+    }
+}
+
+/// The crochet grid clipboard (separate from the chart editor's, since
+/// the two hold different kinds of patterns). In-app only.
+static CLIPBOARD: Mutex<Option<GridClip>> = Mutex::new(None);
+
+fn clipboard() -> Option<GridClip> {
+    CLIPBOARD.lock().ok().and_then(|c| c.clone())
+}
+
+fn set_clipboard(clip: GridClip) {
+    if let Ok(mut c) = CLIPBOARD.lock() {
+        *c = Some(clip);
+    }
+}
+
+/// Pointer state for the Select mode.
+#[derive(Default)]
+struct SelectInput {
+    pressed: bool,
+    down: bool,
+    released: bool,
+    clicked: bool,
+    secondary_clicked: bool,
+    shift: bool,
 }
 
 /// Marks a `ColorworkGridState` as a filet-crochet mesh chart rather than
@@ -83,6 +185,14 @@ pub struct ColorworkGridState {
     scroll_to: Option<egui::Vec2>,
     /// Size of the grid's visible area last frame, for "Fit".
     view_size: egui::Vec2,
+    /// The selected rectangle (Select mode).
+    selection: Option<Region>,
+    /// Cell where an in-progress selection drag started.
+    sel_anchor: Option<(usize, usize)>,
+    /// A copied piece following the pointer, waiting to be placed.
+    pasting: Option<GridClip>,
+    /// Feedback from the last selection/clipboard command.
+    edit_note: String,
     /// Cached render of the whole grid. Rebuilt only when `texture_dirty`
     /// is set (i.e. a cell actually changed color) - most frames do zero
     /// texture uploads.
@@ -132,6 +242,10 @@ impl ColorworkGridState {
             mirror_y: false,
             scroll_to: None,
             view_size: egui::Vec2::ZERO,
+            selection: None,
+            sel_anchor: None,
+            pasting: None,
+            edit_note: String::new(),
             texture: None,
             texture_dirty: true,
             size_mode: SizeMode::Stitches,
@@ -319,11 +433,218 @@ impl ColorworkGridState {
                     self.texture_dirty = true;
                 }
                 PaintMode::Bucket => self.flood_fill(cx, cy, color),
-                PaintMode::Pick => continue,
+                PaintMode::Pick | PaintMode::Select => continue,
             }
             changed = true;
         }
         changed
+    }
+
+    /// The background: the grid's most-used color (ties go to whichever
+    /// comes first in the grid). Cut and Delete leave this behind, since a
+    /// crochet cell always holds some color.
+    fn background(&self) -> [u8; 3] {
+        let mut counts: Vec<([u8; 3], usize)> = Vec::new();
+        for &c in &self.grid.cells {
+            match counts.iter_mut().find(|(k, _)| *k == c) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((c, 1)),
+            }
+        }
+        let best = counts.iter().map(|&(_, n)| n).max().unwrap_or(0);
+        counts
+            .into_iter()
+            .find(|&(_, n)| n == best)
+            .map_or([255, 255, 255], |(c, _)| c)
+    }
+
+    /// Stamps `clip` with its top-left cell at `(x, y)`; whatever falls
+    /// off the grid is dropped. New colors join the palette - or, on a
+    /// filet chart, become whichever of block/space they're closer to.
+    /// Returns whether any cell changed.
+    fn paste(&mut self, clip: &GridClip, x: usize, y: usize) -> bool {
+        let filet = self.filet;
+        let fit = |c: [u8; 3]| match filet {
+            Some(f) if c != f.block && c != f.space => {
+                let d = |a: [u8; 3]| {
+                    a.iter()
+                        .zip(c)
+                        .map(|(&p, q)| (p as i32 - q as i32).pow(2))
+                        .sum::<i32>()
+                };
+                if d(f.block) <= d(f.space) {
+                    f.block
+                } else {
+                    f.space
+                }
+            }
+            _ => c,
+        };
+        let mut changed = false;
+        for cy in 0..clip.height {
+            for cx in 0..clip.width {
+                let (tx, ty) = (x + cx, y + cy);
+                if tx >= self.grid.width || ty >= self.grid.height {
+                    continue;
+                }
+                let c = fit(clip.cells[cy * clip.width + cx]);
+                if self.grid.get(tx, ty) != c {
+                    self.grid.set(tx, ty, c);
+                    changed = true;
+                }
+                if !self.palette.contains(&c) {
+                    self.palette.push(c);
+                }
+            }
+        }
+        if changed {
+            self.texture_dirty = true;
+        }
+        changed
+    }
+
+    /// Which selection/clipboard commands are available right now.
+    pub fn edit_state(&self) -> EditState {
+        EditState {
+            has_selection: self.selection.is_some(),
+            pasting: self.pasting.is_some(),
+            can_paste: clipboard().is_some(),
+        }
+    }
+
+    /// Runs a selection/clipboard command (from the editor or the Edit
+    /// menu). Returns whether the grid changed.
+    pub fn run_edit(&mut self, cmd: EditCommand) -> bool {
+        let selection = self.selection.map(|r| clamp(&self.grid, r));
+        match cmd {
+            EditCommand::SelectAll => {
+                self.paint_mode = PaintMode::Select;
+                self.pasting = None;
+                self.selection = Some(Region {
+                    x: 0,
+                    y: 0,
+                    width: self.grid.width,
+                    height: self.grid.height,
+                });
+                false
+            }
+            EditCommand::Deselect => {
+                self.selection = None;
+                self.pasting = None;
+                self.sel_anchor = None;
+                false
+            }
+            EditCommand::Copy | EditCommand::Cut | EditCommand::Delete => {
+                let Some(r) = selection else { return false };
+                if cmd != EditCommand::Delete {
+                    set_clipboard(GridClip::copy(&self.grid, r));
+                    self.edit_note = format!("Copied {} x {}.", r.width, r.height);
+                }
+                if cmd == EditCommand::Copy {
+                    return false;
+                }
+                let bg = self.background();
+                let blank = GridClip {
+                    width: r.width,
+                    height: r.height,
+                    cells: vec![bg; r.width * r.height],
+                };
+                self.paste(&blank, r.x, r.y)
+            }
+            EditCommand::Paste => {
+                match clipboard() {
+                    Some(clip) => {
+                        self.paint_mode = PaintMode::Select;
+                        self.selection = None;
+                        self.pasting = Some(clip);
+                        self.edit_note =
+                            "Click to place. Shift+click places another; right-click or Esc stops."
+                                .to_string();
+                    }
+                    None => self.edit_note = "Nothing copied yet.".to_string(),
+                }
+                false
+            }
+            EditCommand::FlipHorizontal | EditCommand::FlipVertical | EditCommand::Rotate => {
+                let turn = |c: &GridClip| match cmd {
+                    EditCommand::FlipHorizontal => c.flipped_horizontally(),
+                    EditCommand::FlipVertical => c.flipped_vertically(),
+                    _ => c.rotated_clockwise(),
+                };
+                if let Some(clip) = &self.pasting {
+                    self.pasting = Some(turn(clip));
+                    return false;
+                }
+                let Some(r) = selection else { return false };
+                let clip = turn(&GridClip::copy(&self.grid, r));
+                // A rotated non-square selection uncovers part of the old
+                // rectangle: that part gets the background.
+                let bg = self.background();
+                let mut changed = self.paste(
+                    &GridClip {
+                        width: r.width,
+                        height: r.height,
+                        cells: vec![bg; r.width * r.height],
+                    },
+                    r.x,
+                    r.y,
+                );
+                changed |= self.paste(&clip, r.x, r.y);
+                self.selection = Some(clamp(
+                    &self.grid,
+                    Region {
+                        x: r.x,
+                        y: r.y,
+                        width: clip.width,
+                        height: clip.height,
+                    },
+                ));
+                changed
+            }
+        }
+    }
+
+    /// Pointer handling for Select mode: drag out a rectangle, or place
+    /// the piece being pasted. Returns whether the grid changed.
+    fn select_input(&mut self, cell: (usize, usize), input: &SelectInput) -> bool {
+        if let Some(clip) = self.pasting.clone() {
+            if input.secondary_clicked {
+                self.pasting = None;
+                return false;
+            }
+            if !input.clicked {
+                return false;
+            }
+            let changed = self.paste(&clip, cell.0, cell.1);
+            self.selection = Some(clamp(
+                &self.grid,
+                Region {
+                    x: cell.0,
+                    y: cell.1,
+                    width: clip.width,
+                    height: clip.height,
+                },
+            ));
+            if !input.shift {
+                self.pasting = None;
+                self.edit_note.clear();
+            }
+            return changed;
+        }
+        if input.secondary_clicked {
+            self.selection = None;
+            return false;
+        }
+        if input.pressed {
+            self.sel_anchor = Some(cell);
+        }
+        if let (Some(anchor), true) = (self.sel_anchor, input.down) {
+            self.selection = Some(Region::spanning(anchor, cell));
+        }
+        if input.released {
+            self.sel_anchor = None;
+        }
+        false
     }
 
     fn fill_all(&mut self, color: [u8; 3]) {
@@ -731,7 +1052,23 @@ pub fn show(
             state.mode_before_pick = state.paint_mode;
             state.paint_mode = PaintMode::Pick;
         }
+        ui.radio_value(&mut state.paint_mode, PaintMode::Select, "Select")
+            .on_hover_text("Drag a rectangle, then copy (Ctrl+C), cut (Ctrl+X), delete (Del), flip or rotate it. Ctrl+V pastes. Cut and Delete leave the background color (the most-used one).");
     });
+    if state.paint_mode != PaintMode::Select {
+        state.selection = None;
+        state.pasting = None;
+    }
+    let mut command = edit::from_keyboard(ui.ctx());
+    if state.paint_mode == PaintMode::Select {
+        let size = state.selection.map(|r| (r.width, r.height));
+        if let Some(cmd) = edit::toolbar(ui, state.edit_state(), size, &state.edit_note) {
+            command = Some(cmd);
+        }
+    }
+    if let Some(cmd) = command {
+        modified |= state.run_edit(cmd);
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label("Zoom:");
         ui.add(egui::Slider::new(&mut state.cell_px, MIN_CELL_PX..=MAX_CELL_PX).show_value(false));
@@ -826,6 +1163,26 @@ pub fn show(
                 .line_segment([egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)], axis);
         }
 
+        if let (Some(r), true) = (state.selection, state.pasting.is_none()) {
+            let sel = egui::Rect::from_min_max(
+                rect.min + egui::vec2(r.x as f32 * cell, r.y as f32 * cell),
+                rect.min
+                    + egui::vec2(
+                        (r.x + r.width) as f32 * cell,
+                        (r.y + r.height) as f32 * cell,
+                    ),
+            );
+            ui.painter()
+                .rect_filled(sel, 0.0, Color32::from_rgba_unmultiplied(90, 200, 255, 30));
+            ui.painter()
+                .rect_stroke(sel, 0.0, egui::Stroke::new(3.0_f32, Color32::BLACK));
+            ui.painter().rect_stroke(
+                sel,
+                0.0,
+                egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 200, 255)),
+            );
+        }
+
         // Navigation: Ctrl+scroll zooms around the pointer; middle-drag
         // or Space+drag pans. Applied next frame through `scroll_to`.
         let viewport = ui.clip_rect();
@@ -859,6 +1216,9 @@ pub fn show(
             .input(|i| i.pointer.hover_pos())
             .filter(|p| rect.contains(*p))
         else {
+            if ui.input(|i| i.pointer.primary_released()) {
+                state.sel_anchor = None;
+            }
             return;
         };
         let local = pos - rect.min;
@@ -875,6 +1235,42 @@ pub fn show(
             return;
         }
 
+        if state.paint_mode == PaintMode::Select {
+            let to_screen =
+                |x: usize, y: usize| rect.min + egui::vec2(x as f32 * cell, y as f32 * cell);
+            let sel_stroke = egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 200, 255));
+            if let Some(clip) = &state.pasting {
+                for y in 0..clip.height {
+                    for x in 0..clip.width {
+                        let [r, g, b] = clip.cells[y * clip.width + x];
+                        let min = to_screen(cx + x, cy + y);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(min, egui::vec2(cell, cell)),
+                            0.0,
+                            Color32::from_rgb(r, g, b).gamma_multiply(0.8),
+                        );
+                    }
+                }
+                let outline = egui::Rect::from_min_max(
+                    to_screen(cx, cy),
+                    to_screen(cx + clip.width, cy + clip.height),
+                );
+                ui.painter().rect_stroke(outline, 0.0, sel_stroke);
+            }
+            let input = ui.input(|i| SelectInput {
+                pressed: response.hovered() && i.pointer.primary_pressed(),
+                down: response.hovered() && i.pointer.primary_down(),
+                released: i.pointer.primary_released(),
+                clicked: response.clicked(),
+                secondary_clicked: response.secondary_clicked(),
+                shift: i.modifiers.shift,
+            });
+            if state.select_input((cx, cy), &input) {
+                modified = true;
+            }
+            return;
+        }
+
         let pointer_down = ui.input(|i| i.pointer.primary_down());
         // Bucket fill only triggers on a discrete click, never while
         // dragging - continuously re-flood-filling on every drag frame
@@ -883,7 +1279,7 @@ pub fn show(
         let painting = match state.paint_mode {
             PaintMode::Pixel => response.hovered() && (pointer_down || response.clicked()),
             PaintMode::Bucket => response.clicked(),
-            PaintMode::Pick => false,
+            PaintMode::Pick | PaintMode::Select => false,
         };
         if painting && !alt && state.paint_at(cx, cy) {
             modified = true;
@@ -961,6 +1357,101 @@ mod tests {
         s.filet = Some(FiletColors { block: R, space: W });
         assert!(!s.pick_color([1, 2, 3]));
         assert_eq!(s.palette.len(), 3);
+    }
+
+    fn region(x: usize, y: usize, width: usize, height: usize) -> Region {
+        Region {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The whole copy / cut / paste flow in one test, since the clipboard
+    /// is shared and tests run in parallel.
+    #[test]
+    fn select_copy_cut_and_paste_leave_the_background() {
+        let mut s = state(4, 3); // all white: white is the background
+        s.grid.set(0, 0, R);
+        s.grid.set(1, 0, B);
+        s.paint_mode = PaintMode::Select;
+        let press = SelectInput {
+            pressed: true,
+            down: true,
+            ..Default::default()
+        };
+        s.select_input((1, 0), &press);
+        s.select_input(
+            (0, 0),
+            &SelectInput {
+                down: true,
+                ..Default::default()
+            },
+        );
+        s.select_input(
+            (0, 0),
+            &SelectInput {
+                released: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.selection, Some(region(0, 0, 2, 1)));
+
+        assert!(s.run_edit(EditCommand::Cut));
+        assert_eq!(&s.grid.cells[..2], &[W, W]);
+        s.run_edit(EditCommand::Paste);
+        let click = SelectInput {
+            clicked: true,
+            ..Default::default()
+        };
+        // Hanging off the right edge: what fits is placed, and only colors
+        // that actually landed join the palette.
+        s.palette = vec![W];
+        assert!(s.select_input((3, 2), &click));
+        assert_eq!(s.grid.get(3, 2), R);
+        assert!(s.pasting.is_none());
+        assert_eq!(s.selection, Some(region(3, 2, 1, 1)));
+        assert_eq!(s.palette, vec![W, R]);
+    }
+
+    #[test]
+    fn flip_and_rotate_in_place_refill_uncovered_cells_with_the_background() {
+        let mut s = state(3, 3);
+        s.grid.set(0, 0, R);
+        s.grid.set(1, 0, B);
+        s.selection = Some(region(0, 0, 2, 1));
+        assert!(s.run_edit(EditCommand::FlipHorizontal));
+        assert_eq!((s.grid.get(0, 0), s.grid.get(1, 0)), (B, R));
+        assert!(s.run_edit(EditCommand::Rotate));
+        assert_eq!(s.selection, Some(region(0, 0, 1, 2)));
+        assert_eq!((s.grid.get(0, 0), s.grid.get(0, 1)), (B, R));
+        assert_eq!(s.grid.get(1, 0), W, "uncovered cell gets the background");
+    }
+
+    #[test]
+    fn background_is_the_most_used_color() {
+        let mut s = state(3, 1);
+        s.grid.cells = vec![R, B, B];
+        assert_eq!(s.background(), B);
+        s.grid.cells = vec![R, B, W];
+        assert_eq!(s.background(), R, "ties go to the first one");
+    }
+
+    #[test]
+    fn pasting_into_filet_snaps_colors_to_block_or_space() {
+        let mut s = state(2, 1);
+        s.filet = Some(FiletColors {
+            block: [0, 0, 0],
+            space: W,
+        });
+        let clip = GridClip {
+            width: 2,
+            height: 1,
+            cells: vec![[30, 30, 30], [220, 220, 220]],
+        };
+        s.paste(&clip, 0, 0);
+        assert_eq!(s.grid.cells, vec![[0, 0, 0], W]);
     }
 
     #[test]

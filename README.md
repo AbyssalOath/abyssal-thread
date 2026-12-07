@@ -80,7 +80,7 @@ manufacturer's color numbers.
 - **Remembers your setup:** window size, print settings, crochet gauge and
   recent files carry over between launches.
 - **Editing tools:** select, copy, cut, paste, flip and rotate parts of a
-  chart; an eyedropper (Alt+click); replace or merge colors; mirror
+  chart or crochet grid (also in the Edit menu); an eyedropper (Alt+click); replace or merge colors; mirror
   drawing; Ctrl+scroll to zoom and middle-drag or Space+drag to pan.
 - **Examples:** [`examples/`](examples/) has a starter pattern for
   crochet, cross stitch, knitting, quilting and fuse beads.

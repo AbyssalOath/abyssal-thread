@@ -12,6 +12,7 @@
 pub mod colorwork_grid;
 pub mod crossstitch_grid;
 pub mod def_builder;
+pub mod edit;
 pub mod fonts;
 pub mod grid;
 pub mod image_import;
@@ -208,6 +209,8 @@ enum UiAction {
     Quit,
     CheckUpdates,
     About,
+    /// A selection/clipboard command for the open editor.
+    Edit(edit::EditCommand),
 }
 
 /// Keyboard shortcuts, shown next to their menu items. Ctrl on
@@ -1192,6 +1195,19 @@ impl GoblinApp {
             UiAction::Quit => self.request(PendingAction::Close, ctx),
             UiAction::CheckUpdates => self.start_update_check(true),
             UiAction::About => self.show_about = true,
+            UiAction::Edit(cmd) => {
+                // The selection lives in the grid/chart view.
+                self.view_mode = ViewMode::Grid;
+                if let Some(state) = &mut self.xstitch {
+                    if state.run_edit(cmd) {
+                        self.sync_dsl_from_xstitch();
+                    }
+                } else if let Some(state) = &mut self.colorwork {
+                    if state.run_edit(cmd) {
+                        self.sync_dsl_from_colorwork();
+                    }
+                }
+            }
         }
     }
 
@@ -1753,6 +1769,12 @@ impl eframe::App for GoblinApp {
         let can_undo = !self.history.is_empty();
         let can_redo = !self.future.is_empty();
         let checking = self.update_check_rx.is_some();
+        // The open paint grid / chart editor's selection state, if any.
+        let edit_state = self
+            .xstitch
+            .as_ref()
+            .map(|s| s.edit_state())
+            .or_else(|| self.colorwork.as_ref().map(|s| s.edit_state()));
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -1820,6 +1842,20 @@ impl eframe::App for GoblinApp {
                     }
                     if menu_item(ui, "Redo", Some(&shortcuts::REDO), can_redo) {
                         action = Some(UiAction::Redo);
+                    }
+                    if let Some(state) = edit_state {
+                        ui.separator();
+                        for cmd in edit::EditCommand::ALL {
+                            let (label, hint) = cmd.label();
+                            let mut b = egui::Button::new(label);
+                            if !hint.is_empty() {
+                                b = b.shortcut_text(hint);
+                            }
+                            if ui.add_enabled(state.enabled(cmd), b).clicked() {
+                                ui.close_menu();
+                                action = Some(UiAction::Edit(cmd));
+                            }
+                        }
                     }
                 });
                 ui.menu_button("View", |ui| {

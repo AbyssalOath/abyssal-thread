@@ -121,6 +121,19 @@ prompt first when there are unsaved changes. Shortcuts with Shift are
 checked before their plain versions because `consume_shortcut` ignores an
 extra Shift. Undo/redo shortcuts are skipped while a text field has focus.
 
+## `edit.rs` - selection commands
+
+`EditCommand` (copy, cut, paste, delete, flip, rotate, select all,
+deselect), `from_keyboard` (the shortcuts; Ctrl+C/X/V are accepted as
+either clipboard events or key presses, since platforms differ) and the
+button row shown while selecting are shared by the chart editor and the
+crochet grid. Each editor exposes `edit_state()` / `run_edit(cmd)`, which
+the Edit menu uses too. The two editors keep separate in-app clipboards
+(chart pieces carry palettes and part stitches; crochet pieces are plain
+colors). Chart clips live in `crossstitch::clip`; crochet ones are
+`colorwork_grid::GridClip`, where Cut/Delete fill with the grid's
+most-used color.
+
 ## `theme.rs` and `settings.rs`
 
 `theme::apply` installs the dark style (colors from the app icon) and pins

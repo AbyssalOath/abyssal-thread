@@ -34,6 +34,9 @@ worth poking at, roughly in order of "most likely to have rough edges":
 - **Build your own crochet pattern in the Grid tab** - shaped (type a stitch
   sequence) and colorwork (paint a grid) both. Does the 3D preview match
   what you'd actually expect the finished piece to look like?
+- **Crochet grid editing:** zoom (Ctrl+scroll), mirror drawing, Pick
+  color, and Select mode (copy/cut/paste/flip/rotate). Does Cut leaving
+  the most-used color behind feel right?
 - **Import a photo** and turn it into a crochet colorwork chart. Try a photo with
   a small/rare accent color on a busy background - that's the case most
   likely to get lost.

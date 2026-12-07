@@ -8,6 +8,7 @@
 //! to read), part stitches, then backstitch lines and knots, so a 200x200
 //! chart still costs a few hundred shapes per frame, not 40,000.
 
+use super::edit::{self, EditCommand, EditState};
 use abyssal_thread_core::ColorGrid;
 use abyssal_thread_crossstitch::chart::{COMMON_HOOPS_IN, HOOP_MARGIN_IN};
 use abyssal_thread_crossstitch::export::{
@@ -63,20 +64,6 @@ fn set_clipboard(clip: Clip) {
     if let Ok(mut c) = CLIPBOARD.lock() {
         *c = Some(clip);
     }
-}
-
-/// Selection and clipboard commands (toolbar buttons and shortcuts).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditCommand {
-    Copy,
-    Cut,
-    Delete,
-    Paste,
-    SelectAll,
-    FlipHorizontal,
-    FlipVertical,
-    Rotate,
-    Deselect,
 }
 
 /// Runs `cmd` on the selection (or, while pasting, on the piece being
@@ -685,6 +672,25 @@ impl CrossStitchState {
         self.texture_dirty = true;
     }
 
+    /// Which selection/clipboard commands are available right now.
+    pub fn edit_state(&self) -> EditState {
+        EditState {
+            has_selection: self.selection.is_some(),
+            pasting: self.pasting.is_some(),
+            can_paste: clipboard().is_some(),
+        }
+    }
+
+    /// Runs a selection/clipboard command (from the editor or the Edit
+    /// menu). Returns whether the chart changed.
+    pub fn run_edit(&mut self, cmd: EditCommand) -> bool {
+        let changed = run_command(self, cmd);
+        if changed {
+            self.texture_dirty = true;
+        }
+        changed
+    }
+
     fn rebuild_texture_if_needed(&mut self, ctx: &egui::Context) {
         if self.texture.is_some() && !self.texture_dirty {
             return;
@@ -1118,72 +1124,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
         }
     });
     // Selection / clipboard commands: buttons while selecting, and the
-    // usual shortcuts whenever the chart editor is showing. Ctrl+C/X/V can
-    // arrive as clipboard events rather than key presses, so both count.
-    let mut command = None;
-    if !ui.ctx().wants_keyboard_input() {
-        command = ui.input(|i| {
-            let cmd = i.modifiers.command;
-            let event = |want: &egui::Event| i.events.iter().any(|e| e == want);
-            let paste_event = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
-            if event(&egui::Event::Copy) || (cmd && i.key_pressed(egui::Key::C)) {
-                Some(EditCommand::Copy)
-            } else if event(&egui::Event::Cut) || (cmd && i.key_pressed(egui::Key::X)) {
-                Some(EditCommand::Cut)
-            } else if paste_event || (cmd && i.key_pressed(egui::Key::V)) {
-                Some(EditCommand::Paste)
-            } else if cmd && i.key_pressed(egui::Key::A) {
-                Some(EditCommand::SelectAll)
-            } else if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
-                Some(EditCommand::Delete)
-            } else if i.key_pressed(egui::Key::Escape) {
-                Some(EditCommand::Deselect)
-            } else {
-                None
-            }
-        });
-    }
+    // usual shortcuts whenever the chart editor is showing.
+    let mut command = edit::from_keyboard(ui.ctx());
     if state.tool == Tool::Select {
-        ui.horizontal_wrapped(|ui| {
-            let has_sel = state.selection.is_some();
-            let can_turn = has_sel || state.pasting.is_some();
-            let buttons = [
-                (EditCommand::Copy, "Copy", "Ctrl+C", has_sel),
-                (EditCommand::Cut, "Cut", "Ctrl+X", has_sel),
-                (EditCommand::Paste, "Paste", "Ctrl+V", clipboard().is_some()),
-                (EditCommand::Delete, "Delete", "Del", has_sel),
-                (EditCommand::FlipHorizontal, "Flip left/right", "", can_turn),
-                (EditCommand::FlipVertical, "Flip top/bottom", "", can_turn),
-                (
-                    EditCommand::Rotate,
-                    "Rotate",
-                    "a quarter turn clockwise",
-                    can_turn,
-                ),
-                (EditCommand::SelectAll, "Select all", "Ctrl+A", true),
-            ];
-            for (cmd, label, hint, enabled) in buttons {
-                let mut b = ui.add_enabled(enabled, egui::Button::new(label));
-                if !hint.is_empty() {
-                    b = b.on_hover_text(hint);
-                }
-                if b.clicked() {
-                    command = Some(cmd);
-                }
-            }
-            if let Some(r) = state.selection {
-                ui.weak(format!("{} x {} selected", r.width, r.height));
-            }
-            if !state.edit_note.is_empty() {
-                ui.weak(&state.edit_note);
-            }
-        });
+        let size = state.selection.map(|r| (r.width, r.height));
+        if let Some(cmd) = edit::toolbar(ui, state.edit_state(), size, &state.edit_note) {
+            command = Some(cmd);
+        }
     }
     if let Some(cmd) = command {
-        if run_command(state, cmd) {
-            state.texture_dirty = true;
-            modified = true;
-        }
+        modified |= state.run_edit(cmd);
     }
 
     ui.horizontal_wrapped(|ui| {
