@@ -66,7 +66,5 @@ jobs:
       - name: cargo audit
         run: cargo audit
           --ignore RUSTSEC-2026-0187
-          --ignore RUSTSEC-2024-0388
-          --ignore RUSTSEC-2024-0384
           --ignore RUSTSEC-2024-0436
           --ignore RUSTSEC-2026-0192

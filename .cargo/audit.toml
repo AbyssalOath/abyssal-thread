@@ -12,8 +12,6 @@ ignore = [
                           # this codebase depends on (print.rs/print_shaped.rs) survived that rewrite
                           # in a compatible form. Revisit as a dedicated migration-plus-testing pass,
                           # not a drop-in version bump - see ARCHITECTURE.md's TODO list.
-    "RUSTSEC-2024-0388", # derivative - unmaintained, transitive, low risk
-    "RUSTSEC-2024-0384", # instant - unmaintained, transitive, low risk
     "RUSTSEC-2024-0436", # paste - unmaintained, transitive, low risk
     "RUSTSEC-2026-0192", # ttf-parser - unmaintained, transitive, low risk
 ]

@@ -440,13 +440,17 @@ argument: this app only *writes* PDFs from scratch, nothing calls
 parsing bug the advisory describes has no code path to trigger through.
 `cargo audit` (both locally and in CI's `audit` job) reads this file
 automatically - no separate `--ignore` flags needed, and no advisory is
-silently allowed without a reason recorded next to it. All five accepted
+silently allowed without a reason recorded next to it. The accepted
 entries were re-checked against the current RustSec advisory database on
-2026-09-10: the four unmaintained-crate entries (`derivative`, `instant`,
-`paste`, `ttf-parser`) still have no patched version to move to, and
-`RUSTSEC-2026-0187`'s status changed (see the `printpdf` TODO entry below)
-but still has no drop-in fix - so the accepted list is unchanged, just
-re-dated. The chart crafts added one dependency, `roxmltree` (read-only
+2026-12-07: `derivative` and `instant` are no longer in the dependency
+tree, so their entries were removed; `paste` and `ttf-parser` (both
+unmaintained) still have no patched version to move to; and
+`RUSTSEC-2026-0187` still has no drop-in fix (see the `printpdf` TODO entry
+below). The same pass moved `rustls`, `rustls-webpki`, `webpki-roots`,
+`serde_json`, `url` and `cookie` to patched releases for ten new
+advisories. `rfd` 0.14's `zbus` 4 stack still pulls in `zvariant`/
+`zbus_names`, flagged unmaintained (a warning, not a failure); moving to a
+newer `rfd` would drop them. The chart crafts added one dependency, `roxmltree` (read-only
 XML parsing for `.oxs`, no dependencies of its own, no advisories); chart
 files are also bounded (`cgp::MAX_CELLS`, one million cells) so a crafted
 `.cgp`/`.oxs` can't request a gigantic allocation.
