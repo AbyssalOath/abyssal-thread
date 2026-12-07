@@ -100,11 +100,63 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      # Lets anyone check a download by hand (docs/INSTALLING.md).
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # Signs every release file with minisign, so the in-app updater can
+      # check a download before opening it (crates/app/src/update.rs). The
+      # trusted comment names the file and version; the app checks both.
+      # The secret key lives in the MINISIGN_SECRET_KEY repository secret
+      # and its public half in crates/app/update-signing.pub - see
+      # docs/RELEASING.md.
+      - name: Sign release files
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pubkey=crates/app/update-signing.pub
+          has_pubkey=true
+          if grep -qx NONE "$pubkey"; then has_pubkey=false; fi
+          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
+            if $has_pubkey; then
+              echo "::error::update-signing.pub has a key but the MINISIGN_SECRET_KEY secret is missing"
+              exit 1
+            fi
+            echo "::warning::No signing key set up - releasing unsigned, so the in-app updater will only offer the release page."
+            exit 0
+          fi
+          if ! $has_pubkey; then
+            echo "::error::MINISIGN_SECRET_KEY is set but crates/app/update-signing.pub is still the placeholder"
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          keyfile="$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          chmod 600 "$keyfile"
+          version="${GITHUB_REF_NAME#v}"
+          cd dist
+          for f in *; do
+            case "$f" in *.minisig) continue ;; esac
+            minisign -S -s "$keyfile" -m "$f" -t "file:$f version:$version"
+            # Catches a secret key that doesn't match the committed public key.
+            minisign -V -p "../$pubkey" -m "$f" -q
+          done
+          rm -f "$keyfile"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

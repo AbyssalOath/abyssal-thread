@@ -57,6 +57,7 @@ impl RecentColors {
                     2.0,
                     egui::Stroke::new(1.0_f32, Color32::from_gray(120)),
                 );
+                super::a11y::rgb_swatch(&response, [r, g, b], false);
                 if response.clicked() {
                     picked = Some([r, g, b]);
                 }

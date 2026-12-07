@@ -9,6 +9,7 @@
 //! round-trip (see `grid::GridState::to_dsl`) - undo/redo below is the
 //! safety net for that, not a fix for it.
 
+pub mod a11y;
 pub mod cheat_sheet;
 pub mod colorwork_grid;
 pub mod crossstitch_grid;
@@ -505,9 +506,11 @@ impl Default for GoblinApp {
         // Silent startup check - see `poll_update_check`'s doc comment for
         // why failures here (most commonly: no internet) never surface to
         // the user.
-        app.update_check_rx = Some(crate::update::check_async(
-            env!("CARGO_PKG_VERSION").to_string(),
-        ));
+        if crate::update::self_update_enabled() {
+            app.update_check_rx = Some(crate::update::check_async(
+                env!("CARGO_PKG_VERSION").to_string(),
+            ));
+        }
         // Checked after the fresh blank-canvas state is already fully
         // built and compiled, so declining recovery (or the file being
         // unreadable/empty) just leaves that normal blank start in place -
@@ -1941,13 +1944,15 @@ impl eframe::App for GoblinApp {
                         let _ = opener::open(format!("{REPO_URL}/issues/new/choose"));
                     }
                     ui.separator();
-                    let label = if checking {
-                        "Checking for Updates..."
-                    } else {
-                        "Check for Updates"
-                    };
-                    if menu_item(ui, label, None, !checking) {
-                        action = Some(UiAction::CheckUpdates);
+                    if crate::update::self_update_enabled() {
+                        let label = if checking {
+                            "Checking for Updates..."
+                        } else {
+                            "Check for Updates"
+                        };
+                        if menu_item(ui, label, None, !checking) {
+                            action = Some(UiAction::CheckUpdates);
+                        }
                     }
                     if menu_item(ui, "About Abyssal Thread", None, true) {
                         action = Some(UiAction::About);
@@ -1973,7 +1978,12 @@ impl eframe::App for GoblinApp {
         if self.show_update_dialog {
             if let Some(info) = self.update_available.clone() {
                 let mut open = true;
-                let asset = crate::update::pick_asset(&info.assets).cloned();
+                // Only signed installers are offered, and only by builds
+                // that can verify them.
+                let asset = crate::update::pick_asset(&info.assets)
+                    .filter(|a| crate::update::signature_for(&info.assets, a).is_some())
+                    .filter(|_| crate::update::can_install())
+                    .cloned();
                 egui::Window::new("Update available")
                     .collapsible(false)
                     .resizable(false)
@@ -1986,7 +1996,9 @@ impl eframe::App for GoblinApp {
                             env!("CARGO_PKG_VERSION")
                         ));
                         if asset.is_none() {
-                            ui.small("No installer found for this platform in the release assets - use \"Open release page\" instead.");
+                            ui.small("This update can't be installed from here (no signed installer for this system) - use \"Open release page\" instead.");
+                        } else {
+                            ui.small("The download is checked against the release signature before it opens.");
                         }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -2002,7 +2014,10 @@ impl eframe::App for GoblinApp {
                             {
                                 if let Some(asset) = asset.clone() {
                                     self.update_downloading = true;
-                                    self.update_download_rx = Some(crate::update::download_async(asset));
+                                    self.update_download_rx = Some(crate::update::download_async(
+                                        info.clone(),
+                                        asset,
+                                    ));
                                     self.status = "downloading update...".to_string();
                                 }
                             }

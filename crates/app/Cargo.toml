@@ -39,7 +39,11 @@ clap = { workspace = true }
 anyhow = { workspace = true }
 petgraph = { workspace = true }
 serde = { workspace = true }
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence", "accesskit"] }
+# `accesskit`: exposes the UI to screen readers and other assistive
+# technology (Orca on Linux, Narrator/NVDA on Windows, VoiceOver on macOS).
+# egui labels its own widgets; custom-drawn ones (chart, swatches, 3D view)
+# describe themselves through `widget_info` in their own code.
 # `persistence`: remembers window size/position and the app's settings
 # (gui/settings.rs) between launches in a small RON file under the
 # per-user config directory.
@@ -72,6 +76,9 @@ ab_glyph = "0.2"
 # matters for the cross-platform installers this app ships as.
 ureq = { version = "3", features = ["json"] }
 semver = "1"
+# Checks the minisign signature published next to every release file
+# before the updater opens it (see update.rs). Tiny, no dependencies.
+minisign-verify = "0.3"
 
 # Swap the custom wireframe viewport in gui/viewport.rs for a real
 # shaded/textured mesh renderer later:

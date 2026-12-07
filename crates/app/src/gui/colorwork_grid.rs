@@ -923,6 +923,7 @@ pub fn show(
                 egui::Stroke::new(1.0_f32, Color32::from_gray(90))
             };
             ui.painter().rect_stroke(rect, 2.0, stroke);
+            super::a11y::rgb_swatch(&response, [r, g, b], i == state.selected);
             if response.clicked() {
                 state.selected = i;
             }
@@ -1099,6 +1100,13 @@ pub fn show(
     }
     let scroll = area.show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(display_size, egui::Sense::click_and_drag());
+        super::a11y::canvas(
+            &response,
+            format!(
+                "Colorwork grid, {} stitches wide by {} rows. Click or drag to paint with the selected color.",
+                state.grid.width, state.grid.height
+            ),
+        );
         ui.painter().image(
             texture.id(),
             rect,

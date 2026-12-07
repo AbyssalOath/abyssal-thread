@@ -1,0 +1,50 @@
+# Flatpak build recipe for Flathub. See flatpak/README.md for how to build
+# it locally and submit it.
+id: io.github.AbyssalOath.abyssal_thread
+# The GNOME runtime (rather than plain freedesktop) because the file
+# dialogs (rfd) use GTK 3.
+runtime: org.gnome.Platform
+runtime-version: "47"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: abyssal-thread
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Patterns, pictures and fonts are opened and saved anywhere in your
+  # home folder through ordinary file dialogs.
+  - --filesystem=home
+  # No --share=network: Flathub updates the app, so the built-in updater
+  # is compiled out (ABYSSAL_THREAD_NO_SELF_UPDATE below).
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/abyssal-thread/cargo
+    CARGO_NET_OFFLINE: "true"
+    ABYSSAL_THREAD_NO_SELF_UPDATE: "1"
+modules:
+  - name: abyssal-thread
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked -p abyssal-thread
+      - install -Dm755 target/release/abyssal-thread /app/bin/abyssal-thread
+      - install -Dm644 crates/app/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
+      - install -Dm644 crates/app/icons/128x128.png /app/share/icons/hicolor/128x128/apps/${FLATPAK_ID}.png
+      - install -Dm644 flatpak/${FLATPAK_ID}.desktop /app/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 flatpak/${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+    sources:
+      # For a local test build this is the working copy; for Flathub,
+      # swap it for the release tag:
+      #   - type: git
+      #     url: https://github.com/AbyssalOath/abyssal-thread.git
+      #     tag: v0.3.0
+      #     commit: <that tag's full commit hash>
+      - type: dir
+        path: ..
+      # Every crate the build needs, downloaded ahead of time (Flathub
+      # builds have no network). Regenerate after any Cargo.lock change:
+      # flatpak/update-cargo-sources.sh
+      - cargo-sources.json

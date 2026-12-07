@@ -90,6 +90,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of silently becoming a generic custom stitch.
 - **User guide** for using the app (`docs/USER_GUIDE.md`), opened from
   Help > User Guide.
+- **Screen reader support** (AccessKit): menus, buttons and fields are
+  announced by Orca, Narrator/NVDA and VoiceOver. The chart, the crochet
+  grid, the 3D view and the color swatches describe themselves too.
+- **Flatpak packaging** in `flatpak/` (manifest, desktop entry, store
+  listing), ready to submit to Flathub. The Flatpak build has no built-in
+  updater and needs no network access.
+- `docs/INSTALLING.md` (first-launch warnings on unsigned installers,
+  verifying downloads) and `docs/RELEASING.md` (release steps, setting up
+  the signing key).
+
+### Security
+- **The updater checks signatures.** "Download & Install" now opens a
+  downloaded installer only if its minisign signature verifies against the
+  key built into the app, for that exact file name and version. Otherwise
+  the file is deleted and the release page is offered. Releases now
+  include `.minisig` signatures and a `SHA256SUMS.txt`.
 
 ### Changed
 - Right-clicking a crochet palette swatch opens a menu (replace, merge,

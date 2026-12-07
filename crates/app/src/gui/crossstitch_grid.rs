@@ -436,6 +436,7 @@ pub fn size_ui(
 /// threads, split diagonally).
 fn swatch(ui: &mut egui::Ui, f: &Floss, size: f32, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    super::a11y::swatch(&response, &f.label(), selected);
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, c32(f.rgb));
     if let Some(b) = &f.blend {
@@ -1224,6 +1225,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     }
     let scroll = area.show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        super::a11y::canvas(
+            &response,
+            format!(
+                "Chart, {w} wide by {h} tall. {}",
+                if state.hover.is_empty() {
+                    "Point at a square to hear what's in it."
+                } else {
+                    state.hover.as_str()
+                }
+            ),
+        );
         let painter = ui.painter_at(ui.clip_rect());
         painter.image(
             texture.id(),

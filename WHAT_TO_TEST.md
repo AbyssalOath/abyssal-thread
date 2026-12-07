@@ -44,6 +44,9 @@ worth poking at, roughly in order of "most likely to have rough edges":
 - **The pattern language:** make a mistake on purpose in the DSL tab
   (`6sc 6sc`, a missing `)`, `scc`). Does the message tell you what to
   fix? Is the cheat sheet enough to write a small pattern from scratch?
+- **Screen readers:** if you use one (Orca, NVDA, Narrator, VoiceOver),
+  can you get around the menus, dialogs and settings? What isn't
+  announced?
 - **Crochet grid editing:** zoom (Ctrl+scroll), mirror drawing, Pick
   color, and Select mode (copy/cut/paste/flip/rotate). Does Cut leaving
   the most-used color behind feel right?

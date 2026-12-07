@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Abyssal Thread
+GenericName=Pattern Designer
+Comment=Design crochet, cross stitch, knitting, quilting and bead patterns
+Exec=abyssal-thread %f
+Icon=io.github.AbyssalOath.abyssal_thread
+Terminal=false
+Categories=Graphics;2DGraphics;
+Keywords=crochet;cross stitch;knitting;quilt;pattern;chart;embroidery;beads;amigurumi;
+StartupWMClass=abyssal-thread

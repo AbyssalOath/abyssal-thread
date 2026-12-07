@@ -14,4 +14,11 @@ ignore = [
                           # not a drop-in version bump - see ARCHITECTURE.md's TODO list.
     "RUSTSEC-2024-0436", # paste - unmaintained, transitive, low risk
     "RUSTSEC-2026-0192", # ttf-parser - unmaintained, transitive, low risk
+    "RUSTSEC-2026-0194", # quick-xml 0.30 via eframe's `accesskit` feature (accesskit_unix ->
+    "RUSTSEC-2026-0195", # atspi-common -> zbus-lockstep -> zbus_xml). Both are denial-of-service
+                          # bugs when parsing hostile XML. atspi-common uses zbus-lockstep only in
+                          # #[cfg(test)] code and its compile-time `validate` macro, which read the
+                          # AT-SPI interface XML bundled with the crate - nothing parses XML at run
+                          # time, and never from outside input. Fixed by moving to a newer eframe
+                          # (0.29 -> current), which is a separate upgrade. Accepted 2026-12-07.
 ]

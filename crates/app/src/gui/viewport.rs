@@ -183,6 +183,11 @@ pub fn show(
 ) -> Option<NodeIndex> {
     let (rect, response) =
         ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    super::a11y::canvas(
+        &response,
+        "3D view of the pattern. Drag to rotate, scroll to zoom, click a stitch to select it."
+            .to_string(),
+    );
 
     if response.dragged() {
         let delta = response.drag_delta();

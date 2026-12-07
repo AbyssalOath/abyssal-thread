@@ -3,3 +3,8 @@
 *.cgp
 # ...except the bundled examples (checked by a test).
 !examples/*.cgp
+
+# Flatpak build output (flatpak/README.md)
+.flatpak-builder/
+flatpak-build/
+flatpak/flatpak-cargo-generator.py

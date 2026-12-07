@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.AbyssalOath.abyssal_thread</id>
+  <name>Abyssal Thread</name>
+  <summary>Design crochet and craft chart patterns</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <developer id="io.github.abyssaloath">
+    <name>AbyssalOath</name>
+  </developer>
+  <description>
+    <p>
+      Abyssal Thread is a free pattern studio for crochet and nine chart
+      crafts: cross stitch, knitting, quilting, diamond painting, fuse
+      beads, latch hook, Pixelhobby, pixel macrame and pixel art.
+    </p>
+    <ul>
+      <li>Turn a photo or text into a chart with real thread, bead or drill colors</li>
+      <li>Draw and edit charts with fill, mirror, copy and paste, part stitches and backstitch</li>
+      <li>Track your progress as you stitch, color by color</li>
+      <li>Write shaped crochet patterns and check them in 3D before you crochet</li>
+      <li>Shopping lists: skeins, bead bags, quilt yardage</li>
+      <li>Print multi-page charts, or export PDF, SVG and PNG</li>
+      <li>US or UK crochet terms, inches or centimeters</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.AbyssalOath.abyssal_thread.desktop</launchable>
+  <url type="homepage">https://github.com/AbyssalOath/abyssal-thread</url>
+  <url type="bugtracker">https://github.com/AbyssalOath/abyssal-thread/issues</url>
+  <url type="help">https://github.com/AbyssalOath/abyssal-thread/blob/master/docs/USER_GUIDE.md</url>
+  <url type="donation">https://ko-fi.com/abyssaloath</url>
+  <url type="vcs-browser">https://github.com/AbyssalOath/abyssal-thread</url>
+  <!-- Flathub requires at least one PNG/JPG screenshot (GIFs don't count).
+       Add the image to the repo, then list it here with its raw URL:
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/AbyssalOath/abyssal-thread/master/screenshots/chart-editor.png</image>
+      <caption>Editing a cross-stitch chart</caption>
+    </screenshot>
+  </screenshots>
+  -->
+  <branding>
+    <color type="primary" scheme_preference="light">#e9e1e7</color>
+    <color type="primary" scheme_preference="dark">#110e14</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <releases>
+    <release version="0.2.9" date="2026-09-26">
+      <description>
+        <p>Nine chart crafts alongside crochet, with a chart editor, picture and text import, and materials lists.</p>
+      </description>
+    </release>
+  </releases>
+</component>

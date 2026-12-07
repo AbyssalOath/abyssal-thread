@@ -72,6 +72,24 @@ assets" step produces - if you ever change that workflow's asset naming,
 this function (and its tests) are the other end of that contract and need
 to move together.
 
+**Signature check.** `download` won't hand anything to the OS unless it
+verifies. Every release file has a `<file>.minisig` next to it, made by the
+release workflow's "Sign release files" step. The signature's trusted
+comment is `file:<name> version:<x.y.z>`, and `verify_file` checks both
+tokens before checking the signature itself, streaming the file through
+`minisign_verify`'s `StreamVerifier`. That stops two attacks a bare
+signature check would allow: a validly signed file served under another
+name, and an older signed release passed off as the new one. The public
+key is compiled in from `crates/app/update-signing.pub`. While that file
+is still the `NONE` placeholder, `can_install()` is false and the dialog
+only offers the release page. A file that fails verification is deleted.
+The tests use a throwaway key with a fixed seed, not the release key.
+Setting up the real key is in [docs/RELEASING.md](../RELEASING.md).
+
+`self_update_enabled()` reads `ABYSSAL_THREAD_NO_SELF_UPDATE` at **compile
+time** (`option_env!`). The Flatpak manifest sets it, so store builds have
+no update check, no menu item, and no network permission.
+
 `update_check_is_manual` is the one flag worth remembering if you're
 extending this: the **silent startup check** must never surface a failure
 (no internet shouldn't nag anyone), but the **explicit "Check for Updates"
