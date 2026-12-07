@@ -62,6 +62,20 @@ jobs:
       - name: Build
         run: cargo build --workspace --release --target ${{ matrix.target }}
 
+      # appimagetool (fetched fresh from its "continuous" channel) now
+      # refuses an AppDir whose AppRun isn't executable by everyone, and
+      # cargo-packager saves the AppRun it downloads with mode 0764 (0744
+      # after the runner's umask). cargo-packager only downloads it when
+      # it's missing from its cache, so put it there first with 0755.
+      - name: Pre-fetch AppRun (executable by all)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$dir/AppRun-x86_64"
+
       - name: Package
         run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }} --verbose
 
