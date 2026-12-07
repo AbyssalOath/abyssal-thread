@@ -9,6 +9,7 @@
 //! round-trip (see `grid::GridState::to_dsl`) - undo/redo below is the
 //! safety net for that, not a fix for it.
 
+pub mod cheat_sheet;
 pub mod colorwork_grid;
 pub mod crossstitch_grid;
 pub mod def_builder;
@@ -16,6 +17,7 @@ pub mod edit;
 pub mod fonts;
 pub mod grid;
 pub mod image_import;
+pub mod locale;
 pub mod new_pattern;
 pub mod recent_colors;
 pub mod settings;
@@ -23,7 +25,7 @@ pub mod text_import;
 pub mod theme;
 pub mod viewport;
 
-use abyssal_thread_core::{Craft, StitchGraph};
+use abyssal_thread_core::{Craft, CrochetTerms, StitchGraph};
 use abyssal_thread_lang::Pattern;
 use eframe::egui;
 use petgraph::graph::NodeIndex;
@@ -315,6 +317,11 @@ pub struct GoblinApp {
     /// "Apply" can push the *pre-edit* text onto history rather than
     /// clobbering it with what's already in the box.
     dsl_focus_snapshot: Option<String>,
+    /// The last compile error and its 1-based line, shown under the
+    /// source editor (with the line highlighted).
+    dsl_error: Option<(String, Option<usize>)>,
+    /// The quick reference beside the source editor.
+    show_cheat_sheet: bool,
     pattern_name: Option<String>,
     pattern: Option<Pattern>,
     graph: Option<StitchGraph>,
@@ -445,6 +452,8 @@ impl Default for GoblinApp {
             view_mode: ViewMode::Grid,
             dsl_source: blank_dsl,
             dsl_focus_snapshot: None,
+            dsl_error: None,
+            show_cheat_sheet: true,
             pattern_name: Some("untitled".to_string()),
             pattern: None,
             graph: None,
@@ -518,6 +527,7 @@ impl Default for GoblinApp {
 impl GoblinApp {
     fn recompile_from_dsl(&mut self) {
         self.compile_warnings.clear();
+        self.dsl_error = None;
         if abyssal_thread_crossstitch::is_chart_source(&self.dsl_source) {
             self.recompile_chart();
             return;
@@ -594,10 +604,16 @@ impl GoblinApp {
                         // confusing status message overwriting "Compiled OK."
                         write_autosave(&self.dsl_source);
                     }
-                    Err(e) => self.status = format!("eval error: {e}"),
+                    Err(e) => {
+                        self.status = format!("pattern error: {e}");
+                        self.dsl_error = Some((e.to_string(), e.line()));
+                    }
                 }
             }
-            Err(e) => self.status = format!("parse error: {e}"),
+            Err(e) => {
+                self.status = format!("pattern error: {e}");
+                self.dsl_error = Some((e.to_string(), e.line()));
+            }
         }
     }
 
@@ -625,7 +641,10 @@ impl GoblinApp {
                 self.status = "Chart OK.".to_string();
                 write_autosave(&self.dsl_source);
             }
-            Err(e) => self.status = format!("chart error: {e}"),
+            Err(e) => {
+                self.status = format!("chart error: {e}");
+                self.dsl_error = Some((e.to_string(), (e.line > 0).then_some(e.line)));
+            }
         }
     }
 
@@ -1011,6 +1030,13 @@ impl GoblinApp {
         match std::fs::write(&path, contents) {
             Ok(()) => {
                 self.status = format!("saved to {}", path.display());
+                let marked = self.xstitch.as_ref().map_or(0, |s| s.chart.progress().done);
+                if is_oxs && marked > 0 {
+                    self.status.push_str(&format!(
+                        " - note: OXS can't store stitching progress, so the {marked} squares \
+                         marked done aren't in this file. Save a .cgp copy to keep them."
+                    ));
+                }
                 settings::push_recent(&mut self.recent_files, &path);
                 self.current_file = Some(path);
                 self.saved_source = self.dsl_source.clone();
@@ -1102,6 +1128,8 @@ impl GoblinApp {
             shaped_gauge_rows_per_4in: self.shaped_gauge_rows_per_4in,
             shaped_relax_iterations: self.shaped_relax_iterations,
             recent_files: self.recent_files.clone(),
+            crochet_terms: locale::terms(),
+            metric: locale::metric(),
         }
     }
 
@@ -1113,6 +1141,8 @@ impl GoblinApp {
         self.shaped_gauge_rows_per_4in = s.shaped_gauge_rows_per_4in;
         self.shaped_relax_iterations = s.shaped_relax_iterations;
         self.recent_files = s.recent_files;
+        locale::set_terms(s.crochet_terms);
+        locale::set_metric(s.metric);
     }
 
     /// The views available for the loaded pattern, in tab order.
@@ -1459,9 +1489,11 @@ impl GoblinApp {
             return;
         };
         let text = match state.filet {
-            Some(colors) => {
-                abyssal_thread_export::write_filet_instructions(&state.grid, colors.block)
-            }
+            Some(colors) => abyssal_thread_export::write_filet_instructions_in(
+                &state.grid,
+                colors.block,
+                locale::terms(),
+            ),
             None => abyssal_thread_export::export_color_grid_legend(&state.grid),
         };
         match std::fs::write(&self.export_legend_path, text) {
@@ -1476,9 +1508,10 @@ impl GoblinApp {
     fn filet_pdf_instructions(&self) -> Option<String> {
         let state = self.colorwork.as_ref()?;
         let colors = state.filet?;
-        Some(abyssal_thread_export::write_filet_instructions(
+        Some(abyssal_thread_export::write_filet_instructions_in(
             &state.grid,
             colors.block,
+            locale::terms(),
         ))
     }
 
@@ -1865,10 +1898,44 @@ impl eframe::App for GoblinApp {
                             ui.close_menu();
                         }
                     }
+                    ui.separator();
+                    ui.menu_button("Crochet Terms", |ui| {
+                        for terms in [CrochetTerms::Us, CrochetTerms::Uk] {
+                            let label = match terms {
+                                CrochetTerms::Us => "US (sc, hdc, dc, tr)",
+                                CrochetTerms::Uk => "UK (dc, htr, tr, dtr)",
+                            };
+                            if ui
+                                .selectable_label(locale::terms() == terms, label)
+                                .on_hover_text(
+                                    "Stitch names in the grid editor, printouts and filet \
+                                     instructions. The DSL always uses US abbreviations.",
+                                )
+                                .clicked()
+                            {
+                                locale::set_terms(terms);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.menu_button("Units", |ui| {
+                        for (metric, label) in [
+                            (false, "Inches (gauge per 4 in)"),
+                            (true, "Centimeters (gauge per 10 cm)"),
+                        ] {
+                            if ui
+                                .selectable_label(locale::metric() == metric, label)
+                                .clicked()
+                            {
+                                locale::set_metric(metric);
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
                 ui.menu_button("Help", |ui| {
                     if menu_item(ui, "User Guide (online)", None, true) {
-                        let _ = opener::open(format!("{REPO_URL}#readme"));
+                        let _ = opener::open(format!("{REPO_URL}/blob/master/docs/USER_GUIDE.md"));
                     }
                     if menu_item(ui, "Report a Problem...", None, true) {
                         let _ = opener::open(format!("{REPO_URL}/issues/new/choose"));
@@ -2038,11 +2105,12 @@ impl eframe::App for GoblinApp {
                     ui.separator();
                     let (_, cells) = c.craft.cell_word();
                     ui.label(format!(
-                        "{} x {} grid, {} {cells}, {} colors - {w_in:.1} x {h_in:.1} in",
+                        "{} x {} grid, {} {cells}, {} colors - {}",
                         c.width,
                         c.height,
                         c.total_stitches(),
                         c.palette.len(),
+                        locale::size(w_in, h_in),
                     ));
                 }
                 if let Some(g) = &self.graph {
@@ -2072,26 +2140,103 @@ impl eframe::App for GoblinApp {
         match self.view_mode {
             ViewMode::Dsl => {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.heading(if is_chart {
-                        "Chart source (.cgp)"
-                    } else {
-                        "DSL"
+                    if self.show_cheat_sheet {
+                        egui::SidePanel::right("dsl_cheat_sheet")
+                            .resizable(true)
+                            .default_width(320.0)
+                            .show_inside(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.heading("Cheat sheet");
+                                    if ui.small_button("Hide").clicked() {
+                                        self.show_cheat_sheet = false;
+                                    }
+                                });
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    if is_chart {
+                                        cheat_sheet::chart(ui);
+                                    } else {
+                                        cheat_sheet::crochet(ui);
+                                    }
+                                });
+                            });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.heading(if is_chart {
+                            "Chart source (.cgp)"
+                        } else {
+                            "Pattern (DSL)"
+                        });
+                        if !self.show_cheat_sheet && ui.button("Cheat sheet").clicked() {
+                            self.show_cheat_sheet = true;
+                        }
                     });
-                    let response = ui.add(
-                        egui::TextEdit::multiline(&mut self.dsl_source)
-                            .desired_rows(30)
-                            .code_editor(),
-                    );
+                    let editor_id = egui::Id::new("dsl_source_editor");
+                    let error_line = self.dsl_error.as_ref().and_then(|(_, l)| *l);
+                    let mut layouter = cheat_sheet::layouter(error_line);
+                    let response = egui::ScrollArea::vertical()
+                        .id_salt("dsl_source_scroll")
+                        .max_height((ui.available_height() - 140.0).max(200.0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.dsl_source)
+                                    .id(editor_id)
+                                    .desired_rows(30)
+                                    .desired_width(f32::INFINITY)
+                                    .code_editor()
+                                    .layouter(&mut layouter),
+                            )
+                        })
+                        .inner;
                     if response.gained_focus() {
                         self.dsl_focus_snapshot = Some(self.dsl_source.clone());
                     }
-                    if ui.button("Apply DSL \u{2192} graph").clicked() {
-                        if let Some(prev) = self.dsl_focus_snapshot.take() {
-                            if prev != self.dsl_source {
-                                self.push_history(prev);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(if is_chart {
+                                "Apply changes"
+                            } else {
+                                "Apply DSL \u{2192} graph"
+                            })
+                            .on_hover_text("Rebuild the pattern from this text")
+                            .clicked()
+                        {
+                            if let Some(prev) = self.dsl_focus_snapshot.take() {
+                                if prev != self.dsl_source {
+                                    self.push_history(prev);
+                                }
                             }
+                            self.recompile_from_dsl();
                         }
-                        self.recompile_from_dsl();
+                        if self.dsl_error.is_none() && self.compile_warnings.is_empty() {
+                            ui.weak("No problems found.");
+                        }
+                    });
+                    if let Some((message, line)) = self.dsl_error.clone() {
+                        egui::Frame::group(ui.style())
+                            .stroke(egui::Stroke::new(1.0_f32, theme::ERROR))
+                            .show(ui, |ui| {
+                                ui.colored_label(theme::ERROR, format!("\u{26a0} {message}"));
+                                if let Some(line) = line {
+                                    if let Some(text) = self.dsl_source.lines().nth(line - 1) {
+                                        ui.monospace(format!("{line:>4} | {text}"));
+                                    }
+                                    if ui.button(format!("Go to line {line}")).clicked() {
+                                        let at = cheat_sheet::line_start(&self.dsl_source, line);
+                                        let ctx = ui.ctx().clone();
+                                        let mut state = egui::TextEdit::load_state(&ctx, editor_id)
+                                            .unwrap_or_default();
+                                        let cursor = egui::text::CCursor::new(at);
+                                        state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(cursor),
+                                        ));
+                                        state.store(&ctx, editor_id);
+                                        ctx.memory_mut(|m| m.request_focus(editor_id));
+                                    }
+                                }
+                            });
+                    }
+                    for w in &self.compile_warnings {
+                        ui.colored_label(theme::WARN, format!("\u{26a0} {w}"));
                     }
                     ui.separator();
                     if is_chart {
@@ -2207,17 +2352,11 @@ impl eframe::App for GoblinApp {
                                 });
                         }
                         ui.horizontal(|ui| {
-                            ui.label("Gauge (sts/rows per 4in):");
-                            let sts_resp = ui.add(
-                                egui::DragValue::new(&mut self.shaped_gauge_sts_per_4in)
-                                    .range(1.0..=200.0)
-                                    .speed(0.1),
-                            );
-                            let rows_resp = ui.add(
-                                egui::DragValue::new(&mut self.shaped_gauge_rows_per_4in)
-                                    .range(1.0..=200.0)
-                                    .speed(0.1),
-                            );
+                            ui.label(format!("Gauge (sts/rows {}):", locale::gauge_span()));
+                            let sts_resp =
+                                locale::gauge_value(ui, &mut self.shaped_gauge_sts_per_4in);
+                            let rows_resp =
+                                locale::gauge_value(ui, &mut self.shaped_gauge_rows_per_4in);
                             ui.separator();
                             ui.label("Relax iterations:");
                             let relax_resp = ui.add(

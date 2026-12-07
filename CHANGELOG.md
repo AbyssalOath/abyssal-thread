@@ -67,6 +67,29 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chart editor can now zoom out further for big charts.
 - **Tool shortcuts** in the chart editor: D draw, F fill, E erase, I pick,
   S select, B backstitch, K knot (shown in each tool's tooltip).
+- **Stitching mode** for every chart craft: the "Mark done" tool (M)
+  marks squares you've finished (click or drag; right-click unmarks),
+  shades them with a tick, and shows a progress bar plus done/total for
+  each color. "Mark color done", "Unmark color" and "Clear all marks"
+  work on whole colors. Progress is saved in the `.cgp` file as `DONE:`
+  lines, so it travels with the pattern and Undo works on it. Restitching
+  a square clears its mark. OXS can't hold progress; saving as `.oxs`
+  says so.
+- **Highlight color:** dims every square that doesn't use the selected
+  color, to find what's left to stitch in it.
+- **UK crochet terms** (View > Crochet Terms): the grid editor, printed
+  shaped patterns and filet instructions name stitches the UK way (US sc
+  = UK dc, hdc = htr, dc = tr, tr = dtr). The DSL keeps US abbreviations.
+- **Metric units** (View > Units): finished sizes in cm and gauges per
+  10 cm in the crochet grid, the picture and text import screens, the
+  knitting gauge and quilt square size. Fabric counts stay per inch.
+- **Pattern language help:** a cheat sheet beside the DSL / chart source
+  editor; errors now name the line, say what was expected and suggest a
+  fix, with the line highlighted and a "Go to line" button; an unknown
+  stitch name (a typo or a UK name) gets a warning with a suggestion
+  instead of silently becoming a generic custom stitch.
+- **User guide** for using the app (`docs/USER_GUIDE.md`), opened from
+  Help > User Guide.
 
 ### Changed
 - Right-clicking a crochet palette swatch opens a menu (replace, merge,

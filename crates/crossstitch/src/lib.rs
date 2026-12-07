@@ -17,8 +17,8 @@ pub mod threads;
 
 pub use cgp::{is_chart_source, parse_cgp, to_cgp};
 pub use chart::{
-    Backstitch, BlendThread, Chart, Corner, Diagonal, Fabric, Floss, Knot, Partial, ShoppingItem,
-    Usage,
+    Backstitch, BlendThread, Chart, Corner, Diagonal, Fabric, Floss, Knot, Partial, Progress,
+    ShoppingItem, Usage,
 };
 pub use clip::{Clip, Region};
 pub use oxs::{parse_oxs, to_oxs, OxsImport};

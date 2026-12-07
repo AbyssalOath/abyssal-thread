@@ -187,7 +187,8 @@ detects a `COLORGRID:` block and builds the graph via
 Chart crafts use their own line-based format in the same `.cgp` files -
 `CRAFT:`, `FABRIC:`, `THREAD n:`, `XSTITCH: WxH`, one `ROW n:` of thread
 numbers per row, plus optional `BOARD:`, `ROUND:`, `BLEND n:`,
-`BSSTRANDS n:`, `HALF:`, `SPLIT:`, `QUARTER:`, `BACK:` and `KNOT:` lines.
+`BSSTRANDS n:`, `HALF:`, `SPLIT:`, `QUARTER:`, `BACK:`, `KNOT:` and
+`DONE:` (stitching progress) lines.
 The full grammar is in `crates/crossstitch/src/cgp.rs`'s module doc; a
 `CRAFT:` line naming a chart craft is what routes a file there instead of
 the crochet parser.
@@ -238,6 +239,14 @@ and bugle lines, buttons...) are reported as import warnings. Skein
 estimates add up thread per physical skein across stitch kinds, so a
 blend counts toward both of its threads. The catalogs' provenance is in
 `crossstitch/src/threads.rs`.
+
+Stitching progress lives in `Chart::done`, a set of squares marked
+finished. It is part of the chart text (`DONE: row columns...` lines),
+so undo, autosave and crash recovery cover it with no extra plumbing.
+Any change to what is stitched in a square clears its mark (`set`,
+`set_partial`, `clear_square`, confetti cleanup); recoloring through
+Replace/Merge keeps marks. OXS has no place for progress, so `.oxs`
+saves drop it and the status line says so.
 
 **Other grid crafts** - diamond painting, fuse beads, latch hook,
 Pixelhobby, pixel macrame and pixel art - share the same `Chart` model

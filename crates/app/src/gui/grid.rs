@@ -420,7 +420,11 @@ fn cell_tooltip(cell: &GridCell) -> String {
         Some(TensionState::Stretched) => "tension: stretched",
         None => "tension: not analyzed",
     };
-    let mut lines = vec![cell.kind.display_label(), tension_text.to_string()];
+    let mut lines = vec![cell.kind.display_label_in(super::locale::terms())];
+    if let Some(name) = super::locale::terms().name(&cell.kind.base_abbrev()) {
+        lines[0] = format!("{} - {name}", lines[0]);
+    }
+    lines.push(tension_text.to_string());
     if let Some([r, g, b]) = cell.color {
         lines.push(format!("color: #{r:02x}{g:02x}{b:02x}"));
     }
@@ -452,8 +456,9 @@ pub fn show(
                 ui.label(format!("R{round_idx}:"));
                 for (cell_idx, cell) in round.cells.iter().enumerate() {
                     let is_selected = cell.nodes.iter().any(|n| selected.contains(n));
-                    let mut text = egui::RichText::new(cell.kind.display_label())
-                        .background_color(tension_color(cell.tension));
+                    let mut text =
+                        egui::RichText::new(cell.kind.display_label_in(super::locale::terms()))
+                            .background_color(tension_color(cell.tension));
                     // The stitch's own yarn color (if set) drives the
                     // button's *text* color - tension already owns the
                     // background, so this is the one other channel
@@ -549,8 +554,18 @@ pub fn show(
                     });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Stitch:");
+                    let terms = super::locale::terms();
                     for &p in PALETTE {
-                        if ui.selectable_label(edit.abbrev == p, p).clicked() {
+                        let shown = terms.abbrev(p);
+                        let mut b = ui.selectable_label(edit.abbrev == p, &shown);
+                        if let Some(name) = terms.name(p) {
+                            b = b.on_hover_text(if shown == p {
+                                name.to_string()
+                            } else {
+                                format!("{name} (written \"{p}\" in the DSL)")
+                            });
+                        }
+                        if b.clicked() {
                             edit.abbrev = p.to_string();
                         }
                     }

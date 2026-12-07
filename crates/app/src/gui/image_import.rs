@@ -349,7 +349,7 @@ pub fn show(
             .radio_value(
                 &mut state.size_mode,
                 SizeMode::Inches,
-                "Finished size (inches)",
+                format!("Finished size ({})", super::locale::length_unit()),
             )
             .clicked()
         {
@@ -377,14 +377,12 @@ pub fn show(
     } else {
         ui.horizontal(|ui| {
             ui.label("Gauge:");
-            changed |= ui
-                .add(egui::DragValue::new(&mut state.gauge_sts_per_4in).range(1.0..=200.0).speed(0.1))
+            changed |= super::locale::gauge_value(ui, &mut state.gauge_sts_per_4in)
                 .changed();
             ui.label("sts,");
-            changed |= ui
-                .add(egui::DragValue::new(&mut state.gauge_rows_per_4in).range(1.0..=200.0).speed(0.1))
+            changed |= super::locale::gauge_value(ui, &mut state.gauge_rows_per_4in)
                 .changed();
-            ui.label("rows, per 4 inches");
+            ui.label(format!("rows, {}", super::locale::gauge_span()));
         })
         .response
         .on_hover_text("From your yarn label or a swatch you crocheted and measured - not a substitute for either.");
@@ -412,25 +410,19 @@ pub fn show(
         }
         SizeMode::Inches => {
             ui.horizontal(|ui| {
-                ui.label("Width (inches):");
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut state.desired_width_in)
-                            .range(0.5..=200.0)
-                            .speed(0.1),
-                    )
-                    .changed();
+                ui.label(format!("Width ({}):", super::locale::length_unit()));
+                changed |=
+                    super::locale::length_value(ui, &mut state.desired_width_in, 0.5..=200.0)
+                        .changed();
             });
             ui.horizontal(|ui| {
-                ui.label("Height (inches):");
+                ui.label(format!("Height ({}):", super::locale::length_unit()));
                 let enabled = !state.lock_aspect;
                 changed |= ui
-                    .add_enabled(
-                        enabled,
-                        egui::DragValue::new(&mut state.desired_height_in)
-                            .range(0.5..=200.0)
-                            .speed(0.1),
-                    )
+                    .add_enabled_ui(enabled, |ui| {
+                        super::locale::length_value(ui, &mut state.desired_height_in, 0.5..=200.0)
+                    })
+                    .inner
                     .changed();
             });
             if changed {
@@ -452,12 +444,11 @@ pub fn show(
             "Stitch count"
         };
         ui.label(format!(
-            "{unit}: {} ({} x {}) \u{2192} approx finished size at this gauge: {:.1} in x {:.1} in",
+            "{unit}: {} ({} x {}) \u{2192} approx finished size at this gauge: {}",
             grid.width * grid.height,
             grid.width,
             grid.height,
-            est_w_in,
-            est_h_in,
+            super::locale::size(est_w_in, est_h_in),
         ));
         if state.filet_mode {
             ui.label(format!(

@@ -21,6 +21,10 @@ worth poking at, roughly in order of "most likely to have rough edges":
   - **Mirror, eyedropper, replace color:** draw with mirroring on;
     Alt+click to pick up a color; right-click a color to replace or merge
     it. Ctrl+scroll to zoom and middle-drag to move around a big chart.
+  - **Stitching mode:** pick "Mark done" (M) and mark squares as you
+    stitch them - drag along a row, right-click to unmark, try "Mark color
+    done" and the Highlight color checkbox. Save, close and reopen: is
+    your progress still there?
   - **Materials tab and PDF:** do the shopping list amounts seem sane
     (skeins, bags, pixelsquares, quilt yardage)? Does the PDF print and
     line up across pages? For knitting and quilting, do the written
@@ -34,6 +38,12 @@ worth poking at, roughly in order of "most likely to have rough edges":
 - **Build your own crochet pattern in the Grid tab** - shaped (type a stitch
   sequence) and colorwork (paint a grid) both. Does the 3D preview match
   what you'd actually expect the finished piece to look like?
+- **UK terms and metric:** switch View > Crochet Terms to UK and View >
+  Units to centimeters - do the grid editor, printouts and size readouts
+  make sense? Are any inches left over?
+- **The pattern language:** make a mistake on purpose in the DSL tab
+  (`6sc 6sc`, a missing `)`, `scc`). Does the message tell you what to
+  fix? Is the cheat sheet enough to write a small pattern from scratch?
 - **Crochet grid editing:** zoom (Ctrl+scroll), mirror drawing, Pick
   color, and Select mode (copy/cut/paste/flip/rotate). Does Cut leaving
   the most-used color behind feel right?

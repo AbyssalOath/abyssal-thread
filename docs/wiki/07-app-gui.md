@@ -143,6 +143,25 @@ settings, crochet gauge, relax passes and recent files. Every field has a
 default (`#[serde(default)]`) and `sanitized` clamps hand-edited values, so
 old or damaged settings files still load.
 
+## `locale.rs` - crochet terms and units
+
+US/UK crochet terms and inches/centimeters are display preferences read
+from many places (grid editor, import screens, the shaped-pattern PDF), so
+they're two process-wide atomics set from `Settings` rather than a
+parameter threaded through every function. Values are always **stored**
+in US abbreviations and inches; `gauge_value` / `length_value` are drag
+fields that convert on the way in and out, and `size` / `length` format a
+size for display. If you add a screen that shows a length or gauge, use
+these rather than formatting inches yourself.
+
+## `cheat_sheet.rs` - DSL help and error highlighting
+
+The reference panel beside the DSL / chart source editor (`crochet` and
+`chart`), plus a `layouter` that tints the error line. The layouter
+appends at most three sections (before, the line, after) because a big
+chart's source can have thousands of lines and egui re-lays it out on
+every edit. `ParseError::line()` and `CgpError::line` feed it.
+
 ## `crossstitch_grid.rs` - the chart editor and Materials tab
 
 The editor for every chart craft. It follows `colorwork_grid.rs`'s

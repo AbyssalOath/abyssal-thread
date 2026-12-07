@@ -35,6 +35,31 @@ pub enum Token {
     Eof,
 }
 
+/// How a token is named in error messages.
+impl std::fmt::Display for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Token::Ident(s) => write!(f, "'{s}'"),
+            Token::Number(n) => write!(f, "the number {n}"),
+            Token::Comma => f.write_str("','"),
+            Token::Star => f.write_str("'*'"),
+            Token::Dot => f.write_str("'.'"),
+            Token::LParen => f.write_str("'('"),
+            Token::RParen => f.write_str("')'"),
+            Token::Bang => f.write_str("'!'"),
+            Token::At => f.write_str("'@'"),
+            Token::Colon => f.write_str("':'"),
+            Token::Equals => f.write_str("'='"),
+            Token::DefLine { .. } => f.write_str("a DEF line"),
+            Token::ColorGridHeader { .. } => f.write_str("a COLORGRID line"),
+            Token::ColorRow { .. } => f.write_str("a ROW line"),
+            Token::HexColor(_) => f.write_str("a color (~rrggbb)"),
+            Token::Newline => f.write_str("the end of the line"),
+            Token::Eof => f.write_str("the end of the pattern"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Spanned {
     pub token: Token,

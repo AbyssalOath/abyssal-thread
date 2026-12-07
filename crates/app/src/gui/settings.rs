@@ -49,6 +49,10 @@ pub struct Settings {
     pub shaped_relax_iterations: usize,
     /// Most recent first.
     pub recent_files: Vec<PathBuf>,
+    /// US or UK crochet stitch names (display only).
+    pub crochet_terms: abyssal_thread_core::CrochetTerms,
+    /// Show lengths in cm and gauges per 10 cm (stored in inches).
+    pub metric: bool,
 }
 
 impl Default for Settings {
@@ -66,6 +70,8 @@ impl Default for Settings {
             // Matches the CLI build command's `--relax-iterations` default.
             shaped_relax_iterations: 20,
             recent_files: Vec::new(),
+            crochet_terms: abyssal_thread_core::CrochetTerms::Us,
+            metric: false,
         }
     }
 }

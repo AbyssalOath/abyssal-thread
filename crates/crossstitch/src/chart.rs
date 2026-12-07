@@ -26,7 +26,7 @@
 use crate::profile::GridCraft;
 use crate::threads::{Catalog, Thread};
 use abyssal_thread_core::ColorGrid;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Chart symbols, in the order they're assigned. ASCII only, on purpose:
 /// the PDF export draws them with a built-in PDF font (Helvetica), which
@@ -471,6 +471,33 @@ pub struct Chart {
     pub partials: BTreeMap<(usize, usize), Partial>,
     pub backstitches: Vec<Backstitch>,
     pub knots: Vec<Knot>,
+    /// Stitching progress: squares marked as finished, keyed `(y, x)`.
+    /// Changing what's stitched in a square clears its mark (it's a new
+    /// stitch, not a finished one); marks on squares with nothing in them
+    /// are ignored and not saved.
+    pub done: BTreeSet<(usize, usize)>,
+}
+
+/// How much of a chart is marked finished.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// Stitched squares marked done, and all stitched squares.
+    pub done: usize,
+    pub total: usize,
+    /// Per palette entry: (squares done, squares) - a square counts
+    /// toward every color stitched in it.
+    pub per_floss: Vec<(usize, usize)>,
+}
+
+impl Progress {
+    /// 0.0 to 1.0; a chart with nothing stitched counts as 0.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.done as f32 / self.total as f32
+        }
+    }
 }
 
 impl Chart {
@@ -488,6 +515,7 @@ impl Chart {
             partials: BTreeMap::new(),
             backstitches: Vec::new(),
             knots: Vec::new(),
+            done: BTreeSet::new(),
         }
     }
 
@@ -518,7 +546,12 @@ impl Chart {
     /// Sets the full cross at `(x, y)`. Stitching a full cross replaces
     /// any part stitches there.
     pub fn set(&mut self, x: usize, y: usize, v: Option<u16>) {
-        self.cells[y * self.width + x] = v;
+        let i = y * self.width + x;
+        let replaces_parts = v.is_some() && self.partials.contains_key(&(y, x));
+        if self.cells[i] != v || replaces_parts {
+            self.done.remove(&(y, x));
+        }
+        self.cells[i] = v;
         if v.is_some() {
             self.partials.remove(&(y, x));
         }
@@ -531,6 +564,9 @@ impl Chart {
     /// Puts part stitches in `(x, y)`, replacing any full cross there. An
     /// empty `Partial` just clears the square's part stitches.
     pub fn set_partial(&mut self, x: usize, y: usize, p: Partial) {
+        if self.get(x, y).is_some() || self.partials.get(&(y, x)) != Some(&p) {
+            self.done.remove(&(y, x));
+        }
         self.cells[y * self.width + x] = None;
         if p.is_empty() {
             self.partials.remove(&(y, x));
@@ -543,6 +579,79 @@ impl Chart {
     pub fn clear_square(&mut self, x: usize, y: usize) {
         self.cells[y * self.width + x] = None;
         self.partials.remove(&(y, x));
+        self.done.remove(&(y, x));
+    }
+
+    /// Whether square `(x, y)` is stitched and marked finished.
+    pub fn is_done(&self, x: usize, y: usize) -> bool {
+        self.done.contains(&(y, x)) && self.is_stitched(x, y)
+    }
+
+    /// Marks (or unmarks) square `(x, y)` finished. Only stitched squares
+    /// can be marked. Returns whether anything changed.
+    pub fn set_done(&mut self, x: usize, y: usize, done: bool) -> bool {
+        if x >= self.width || y >= self.height {
+            return false;
+        }
+        if done {
+            self.is_stitched(x, y) && self.done.insert((y, x))
+        } else {
+            self.done.remove(&(y, x))
+        }
+    }
+
+    /// Marks (or unmarks) every square containing palette entry `floss`.
+    /// Returns how many squares changed.
+    pub fn set_floss_done(&mut self, floss: u16, done: bool) -> usize {
+        let squares: Vec<(usize, usize)> = (0..self.height)
+            .flat_map(|y| (0..self.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| self.flosses_in(x, y).contains(&floss))
+            .collect();
+        squares
+            .into_iter()
+            .filter(|&(x, y)| self.set_done(x, y, done))
+            .count()
+    }
+
+    /// The palette entries stitched in square `(x, y)`.
+    pub fn flosses_in(&self, x: usize, y: usize) -> Vec<u16> {
+        match (self.get(x, y), self.partial(x, y)) {
+            (Some(i), _) => vec![i],
+            (None, Some(p)) => {
+                let mut f = p.flosses();
+                f.sort_unstable();
+                f.dedup();
+                f
+            }
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// Overall and per-color stitching progress.
+    pub fn progress(&self) -> Progress {
+        let mut p = Progress {
+            per_floss: vec![(0, 0); self.palette.len()],
+            ..Progress::default()
+        };
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let flosses = match self.get(x, y) {
+                    Some(i) => vec![i],
+                    None if self.partials.contains_key(&(y, x)) => self.flosses_in(x, y),
+                    None => continue,
+                };
+                let done = self.done.contains(&(y, x));
+                p.total += 1;
+                p.done += done as usize;
+                for f in flosses {
+                    if let Some(entry) = p.per_floss.get_mut(f as usize) {
+                        entry.1 += 1;
+                        entry.0 += done as usize;
+                    }
+                }
+            }
+        }
+        p
     }
 
     /// Whether anything (full or part stitch) is in square `(x, y)`.
@@ -950,6 +1059,7 @@ impl Chart {
         self.height = height;
         self.cells = cells;
         self.partials.retain(|&(y, x), _| x < width && y < height);
+        self.done.retain(|&(y, x)| x < width && y < height);
         let inside = |(x, y): (u32, u32)| x as usize <= 2 * width && y as usize <= 2 * height;
         self.backstitches.retain(|b| inside(b.from) && inside(b.to));
         self.knots.retain(|k| inside(k.at));
@@ -1047,6 +1157,9 @@ impl Chart {
             }
         }
         for &(c, v) in &changes {
+            if self.cells[c] != v {
+                self.done.remove(&(c / self.width, c % self.width));
+            }
             self.cells[c] = v;
         }
         changes.len()
@@ -1282,6 +1395,60 @@ mod tests {
 
     fn floss(code: &str, symbol: char) -> Floss {
         Floss::from_thread(find_dmc(code).unwrap(), symbol)
+    }
+
+    #[test]
+    fn progress_counts_stitched_squares_overall_and_per_color() {
+        let mut c = Chart::new(3, 2);
+        let a = c.add_floss(floss("310", 'X'));
+        let b = c.add_floss(floss("666", 'O'));
+        c.set(0, 0, Some(a));
+        c.set(1, 0, Some(a));
+        c.set_partial(
+            2,
+            0,
+            Partial::Split {
+                diagonal: Diagonal::Slash,
+                first: Some(a),
+                second: Some(b),
+            },
+        );
+        assert!(c.set_done(0, 0, true));
+        assert!(c.set_done(2, 0, true));
+        assert!(!c.set_done(1, 1, true), "empty squares can't be done");
+        assert!(!c.set_done(0, 0, true), "already done");
+        let p = c.progress();
+        assert_eq!((p.done, p.total), (2, 3));
+        assert_eq!(p.per_floss, vec![(2, 3), (1, 1)]);
+        assert!((p.fraction() - 2.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn restitching_a_square_clears_its_done_mark_but_redrawing_the_same_does_not() {
+        let mut c = Chart::new(2, 1);
+        let a = c.add_floss(floss("310", 'X'));
+        let b = c.add_floss(floss("666", 'O'));
+        c.set(0, 0, Some(a));
+        c.set(1, 0, Some(a));
+        c.set_floss_done(a, true);
+        c.set(0, 0, Some(a)); // same stitch again, e.g. while dragging
+        assert!(c.is_done(0, 0));
+        c.set(0, 0, Some(b));
+        assert!(!c.is_done(0, 0));
+        c.clear_square(1, 0);
+        assert!(c.done.is_empty());
+    }
+
+    #[test]
+    fn set_floss_done_marks_every_square_with_that_color() {
+        let mut c = Chart::new(3, 1);
+        let a = c.add_floss(floss("310", 'X'));
+        let b = c.add_floss(floss("666", 'O'));
+        c.cells = vec![Some(a), Some(b), Some(a)];
+        assert_eq!(c.set_floss_done(a, true), 2);
+        assert!(c.is_done(0, 0) && c.is_done(2, 0) && !c.is_done(1, 0));
+        assert_eq!(c.set_floss_done(a, false), 2);
+        assert!(c.done.is_empty());
     }
 
     #[test]

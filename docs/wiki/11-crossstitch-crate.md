@@ -95,6 +95,27 @@ the stitches; quilting hands off to `quilt.rs`. `ShoppingItem::buy_text`
 turns any of those into one display string, so the GUI and PDF don't need
 to know which kind they're showing.
 
+### Stitching progress: `done`, `progress()`
+
+`Chart::done` is a `BTreeSet<(y, x)>` of squares marked finished in the
+editor's stitching mode, keyed like `partials` so a row range is a cheap
+`range()` query for drawing. Two rules keep it honest:
+
+- A mark only counts on a stitched square (`is_done` checks both), and
+  only stitched squares can be marked (`set_done`). A stale mark left on
+  a square that was emptied some other way is never written out.
+- Changing what is stitched in a square clears its mark: `set` and
+  `set_partial` drop it when the square's contents actually change
+  (re-drawing the same stitch during a drag keeps it), `clear_square`
+  always does, and so does confetti cleanup. Replace/Merge color keeps
+  marks - the stitch is the same, only its color in the chart changed.
+
+`progress()` counts done/total stitched squares overall and per palette
+entry (a square with part stitches counts toward each color in it). It's
+a full pass, so the GUI caches it until the chart changes. In `.cgp` the
+marks are `DONE: row cols` lines with column ranges (`DONE: 3 1-5 9`),
+read last so every stitch is already in place.
+
 ## `profile.rs` - `GridCraft`, the per-craft table
 
 `GridCraft` is a plain enum, and every craft-specific question is a method

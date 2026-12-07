@@ -102,7 +102,7 @@ pub fn generate_shaped_pattern_pdf(
                         continue;
                     };
                     let node = &graph.graph[node_idx];
-                    let label = node.kind.display_label();
+                    let label = node.kind.display_label_in(crate::gui::locale::terms());
                     let (r, g, b) = stitch_print_rgb(node.color, node.tension);
                     let x0 = grid_origin_x + local_x as f32 * cell_mm;
 
@@ -206,6 +206,17 @@ pub fn generate_shaped_pattern_pdf(
         layer.set_fill_color(Color::Rgb(Rgb::new(*r, *g, *b, None)));
         layer.use_text(*label, 11.0, Mm(margin_mm), Mm(y), &font);
     }
+    layer.set_fill_color(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None)));
+    layer.use_text(
+        format!(
+            "Stitch names in {} terms",
+            crate::gui::locale::terms().label()
+        ),
+        11.0,
+        Mm(margin_mm),
+        Mm(page.height_mm - margin_mm - 15.0 - 3.0 * 8.0),
+        &font,
+    );
 
     let mut custom_colors: Vec<[u8; 3]> = Vec::new();
     for node in graph.graph.node_weights() {

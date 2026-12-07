@@ -13,6 +13,15 @@ AST, evaluator), small enough to read end to end in one sitting.
 one-call entry point that chains all three stages - start there if you just
 want to see the pipeline invoked.
 
+Errors are for the person typing, not for us: `ParseError` messages start
+with `line N:`, tokens print as what you'd see (`')'`, `the number 6`, not
+`RParen`), `Expected { what, found, line }` covers "expected X, found Y",
+and small hints are added for common slips (missing commas, unbalanced
+brackets, `;`). `ParseError::line()` gives the GUI the line to highlight.
+Stitch names that are neither built in nor `DEF`ed still compile (as a
+generic custom stitch) but `eval` adds a warning with a suggestion - a
+built-in one edit away, or the US name for a UK `htr`/`dtr`.
+
 ## `lexer.rs` - hand-rolled tokenizer
 
 Works **line by line** (`src.lines()`), not as one continuous character

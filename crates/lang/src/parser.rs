@@ -68,12 +68,21 @@ impl Parser {
         }
     }
 
-    fn expect(&mut self, expected: &Token, ctx: &'static str) -> Result<(), ParseError> {
+    fn expect(&mut self, expected: &Token, what: &'static str) -> Result<(), ParseError> {
         if std::mem::discriminant(self.peek()) == std::mem::discriminant(expected) {
             self.advance();
             Ok(())
         } else {
-            Err(ParseError::UnexpectedEof(ctx))
+            Err(self.expected(what))
+        }
+    }
+
+    /// "expected `what`, found <the next token>" at the next token's line.
+    fn expected(&self, what: &'static str) -> ParseError {
+        ParseError::Expected {
+            what,
+            found: self.peek().to_string(),
+            line: self.line(),
         }
     }
 
@@ -136,10 +145,7 @@ impl Parser {
         }
         // A round ends at newline or eof.
         if !matches!(self.peek(), Token::Newline | Token::Eof) {
-            return Err(ParseError::UnexpectedToken(
-                format!("{:?}", self.peek()),
-                self.line(),
-            ));
+            return Err(self.expected("',' or the end of the line"));
         }
         Ok(Round { ops })
     }
@@ -152,7 +158,7 @@ impl Parser {
                     self.advance();
                     return Ok(Op::AttachTo(name));
                 }
-                Err(ParseError::UnexpectedEof("label name after '@'"))
+                Err(self.expected("a label name after '@'"))
             }
             Token::LParen => {
                 self.advance();
@@ -162,8 +168,8 @@ impl Parser {
                     self.advance();
                     body.push(self.parse_op()?);
                 }
-                self.expect(&Token::RParen, "')' to close repeat group")?;
-                self.expect(&Token::Star, "'*' followed by repeat count")?;
+                self.expect(&Token::RParen, "')' to close the repeat group")?;
+                self.expect(&Token::Star, "'*' and a repeat count after ')'")?;
                 if let Token::Number(n) = self.peek().clone() {
                     let line = self.line();
                     self.advance();
@@ -172,7 +178,7 @@ impl Parser {
                         times: check_count(n, line)?,
                     })
                 } else {
-                    Err(ParseError::UnexpectedEof("repeat count after '*'"))
+                    Err(self.expected("a repeat count after '*'"))
                 }
             }
             Token::Number(n) => {
@@ -181,23 +187,18 @@ impl Parser {
                 self.parse_stitch_term(Some(check_count(n, line)?))
             }
             Token::Ident(_) => self.parse_stitch_term(None),
-            other => Err(ParseError::UnexpectedToken(
-                format!("{:?}", other),
-                self.line(),
-            )),
+            _ => Err(self.expected("a stitch (like sc or 2dc), '(' or '@'")),
         }
     }
 
     /// Parses `[modifier '.'] ident ['!']`, where a trailing `!` marks a label.
     fn parse_stitch_term(&mut self, count: Option<u32>) -> Result<Op, ParseError> {
-        let first = match self.advance() {
-            Token::Ident(s) => s,
-            other => {
-                return Err(ParseError::UnexpectedToken(
-                    format!("{:?}", other),
-                    self.line(),
-                ))
+        let first = match self.peek().clone() {
+            Token::Ident(s) => {
+                self.advance();
+                s
             }
+            _ => return Err(self.expected("a stitch name after the count")),
         };
 
         // `label!` - a bare identifier immediately followed by '!' is a label,
@@ -214,21 +215,19 @@ impl Parser {
                 "fpost" => Modifier::FrontPost,
                 "bpost" => Modifier::BackPost,
                 other => {
-                    return Err(ParseError::UnexpectedToken(
-                        format!("unknown modifier '{other}'"),
+                    return Err(ParseError::Invalid(
+                        format!("unknown modifier '{other}.' - use flo., blo., fpost. or bpost."),
                         self.line(),
                     ))
                 }
             };
             self.advance(); // consume '.'
-            let base = match self.advance() {
-                Token::Ident(s) => s,
-                other => {
-                    return Err(ParseError::UnexpectedToken(
-                        format!("{:?}", other),
-                        self.line(),
-                    ))
+            let base = match self.peek().clone() {
+                Token::Ident(s) => {
+                    self.advance();
+                    s
                 }
+                _ => return Err(self.expected("a stitch name after the '.'")),
             };
             (Some(m), base)
         } else {
@@ -357,7 +356,7 @@ mod tests {
     #[test]
     fn rejects_unknown_modifier() {
         let err = parse("bogus.sc\n").unwrap_err();
-        assert!(matches!(err, ParseError::UnexpectedToken(_, _)));
+        assert!(matches!(err, ParseError::Invalid(_, _)));
     }
 
     #[test]
@@ -399,5 +398,25 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn errors_name_the_line_and_what_was_expected() {
+        let msg = |src: &str| parse(src).unwrap_err().to_string();
+        let e = msg("6sc\n6sc 2dc\n");
+        assert!(
+            e.starts_with("line 2: expected ',' or the end of the line, found the number 2"),
+            "{e}"
+        );
+        assert!(e.contains("separate stitches with commas"), "{e}");
+        let e = msg("6sc\n(sc, inc 6\n");
+        assert!(e.starts_with("line 2: expected ')'"), "{e}");
+        let e = msg("(sc, inc)\n");
+        assert!(e.contains("repeat group needs a count"), "{e}");
+        let e = msg("6sc;\n");
+        assert!(e.starts_with("line 1: ';' isn't part"), "{e}");
+        let e = msg("6sc\nflx.sc\n");
+        assert!(e.contains("unknown modifier 'flx.'"), "{e}");
+        assert_eq!(parse("sc\n\n6sc 2dc").unwrap_err().line(), Some(3));
     }
 }

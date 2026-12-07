@@ -82,6 +82,13 @@ manufacturer's color numbers.
 - **Editing tools:** select, copy, cut, paste, flip and rotate parts of a
   chart or crochet grid (also in the Edit menu); an eyedropper (Alt+click); replace or merge colors; mirror
   drawing; Ctrl+scroll to zoom and middle-drag or Space+drag to pan.
+- **Stitching mode:** mark squares done as you stitch (the Mark done
+  tool), see overall and per-color progress, and highlight one color to
+  find what's left. Progress is saved in the pattern file.
+- **US or UK crochet terms, inches or centimeters:** View > Crochet Terms
+  and View > Units.
+- **Pattern language help:** a cheat sheet beside the DSL editor, and
+  errors that name and highlight the line.
 - **Examples:** [`examples/`](examples/) has a starter pattern for
   crochet, cross stitch, knitting, quilting and fuse beads.
 
@@ -164,6 +171,9 @@ importable into Blender), and prints a tension report.
 
 ## Learn more
 
+- [User guide](docs/USER_GUIDE.md) - how to use the app: every craft,
+  the editing tools, stitching mode, the pattern language, printing and
+  shortcuts. Also under Help > User Guide.
 - [ARCHITECTURE.md](ARCHITECTURE.md) - workspace layout, full DSL grammar
   reference, the chart crafts' model and file formats, what's implemented
   vs. still stubbed, and testing notes.

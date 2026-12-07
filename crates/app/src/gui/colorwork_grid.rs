@@ -745,10 +745,13 @@ fn show_filet_panel(ui: &mut egui::Ui, colors: FiletColors, grid: &ColorGrid) {
     ui.separator();
     ui.heading("Filet pattern");
     let chain = abyssal_thread_export::filet_starting_chain(grid.width);
+    let terms = super::locale::terms();
     ui.label(format!(
-        "Foundation chain: {chain} (a ch-3 at the start of row 1 counts as its first dc)"
+        "Foundation chain: {chain} {}",
+        abyssal_thread_export::filet_turning_chain_note(terms)
     ));
-    let mut instructions = abyssal_thread_export::write_filet_instructions(grid, colors.block);
+    let mut instructions =
+        abyssal_thread_export::write_filet_instructions_in(grid, colors.block, terms);
     ui.label("Written instructions:");
     egui::ScrollArea::vertical()
         .id_salt("filet_instructions_scroll")
@@ -795,7 +798,7 @@ pub fn show(
             .radio_value(
                 &mut state.size_mode,
                 SizeMode::Inches,
-                "Finished size (inches)",
+                format!("Finished size ({})", super::locale::length_unit()),
             )
             .clicked()
         {
@@ -804,22 +807,10 @@ pub fn show(
     });
     ui.horizontal(|ui| {
         ui.label("Gauge:");
-        gauge_changed |= ui
-            .add(
-                egui::DragValue::new(&mut state.gauge_sts_per_4in)
-                    .range(1.0..=200.0)
-                    .speed(0.1),
-            )
-            .changed();
+        gauge_changed |= super::locale::gauge_value(ui, &mut state.gauge_sts_per_4in).changed();
         ui.label("sts,");
-        gauge_changed |= ui
-            .add(
-                egui::DragValue::new(&mut state.gauge_rows_per_4in)
-                    .range(1.0..=200.0)
-                    .speed(0.1),
-            )
-            .changed();
-        ui.label("rows, per 4 inches");
+        gauge_changed |= super::locale::gauge_value(ui, &mut state.gauge_rows_per_4in).changed();
+        ui.label(format!("rows, {}", super::locale::gauge_span()));
     });
 
     let mut dims_changed = false;
@@ -847,24 +838,16 @@ pub fn show(
         SizeMode::Inches => {
             let mut inches_changed = false;
             ui.horizontal(|ui| {
-                ui.label("Width (inches):");
-                inches_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut state.desired_width_in)
-                            .range(0.5..=200.0)
-                            .speed(0.1),
-                    )
-                    .changed();
+                ui.label(format!("Width ({}):", super::locale::length_unit()));
+                inches_changed |=
+                    super::locale::length_value(ui, &mut state.desired_width_in, 0.5..=200.0)
+                        .changed();
             });
             ui.horizontal(|ui| {
-                ui.label("Height (inches):");
-                inches_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut state.desired_height_in)
-                            .range(0.5..=200.0)
-                            .speed(0.1),
-                    )
-                    .changed();
+                ui.label(format!("Height ({}):", super::locale::length_unit()));
+                inches_changed |=
+                    super::locale::length_value(ui, &mut state.desired_height_in, 0.5..=200.0)
+                        .changed();
             });
             if inches_changed || gauge_changed {
                 state.apply_gauge_size();
@@ -913,12 +896,11 @@ pub fn show(
         "Stitch count"
     };
     ui.label(format!(
-        "{unit}: {} ({} x {}) \u{2192} approx finished size at this gauge: {:.1} in x {:.1} in",
+        "{unit}: {} ({} x {}) \u{2192} approx finished size at this gauge: {}",
         state.grid.width * state.grid.height,
         state.grid.width,
         state.grid.height,
-        est_w_in,
-        est_h_in,
+        super::locale::size(est_w_in, est_h_in),
     ));
 
     if let Some(colors) = state.filet {

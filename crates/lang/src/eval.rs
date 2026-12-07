@@ -45,6 +45,67 @@ const MAX_TOTAL_STITCHES: usize = 500_000;
 /// builtin stitch abbreviations, not other `DEF` names - see `raw_def`'s
 /// module doc for the full scope of what raw geometry does and doesn't
 /// cover.
+/// One warning per stitch name that's neither built in nor a `DEF` - most
+/// likely a typo or a UK name, which would otherwise quietly become a
+/// generic custom stitch.
+fn unknown_stitch_warnings(pattern: &Pattern, defs: &HashMap<String, String>) -> Vec<String> {
+    fn walk<'a>(ops: &'a [Op], out: &mut Vec<&'a str>) {
+        for op in ops {
+            match op {
+                Op::Stitch { abbrev, .. } => out.push(abbrev),
+                Op::Repeat { body, .. } => walk(body, out),
+                _ => {}
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for round in &pattern.rounds {
+        walk(&round.ops, &mut names);
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut warnings = Vec::new();
+    for name in names {
+        if is_builtin_abbrev(name) || defs.contains_key(name) || seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let lower = name.to_ascii_lowercase();
+        let hint = match lower.as_str() {
+            "htr" => " - that's the UK name; write hdc".to_string(),
+            "dtr" => " - that's the UK name; write tr".to_string(),
+            "slst" | "sl" => String::new(),
+            _ => match closest_builtin(&lower) {
+                Some(b) => format!(" - did you mean {b}?"),
+                None => " - add a DEF line to define it".to_string(),
+            },
+        };
+        warnings.push(format!(
+            "unknown stitch '{name}' is drawn as a generic custom stitch{hint}"
+        ));
+    }
+    warnings
+}
+
+/// The built-in abbreviation one edit away from `s`, if any.
+fn closest_builtin(s: &str) -> Option<&'static str> {
+    const BUILTIN: [&str; 8] = ["ch", "ss", "sc", "hdc", "dc", "tr", "inc", "dec"];
+    BUILTIN.into_iter().find(|b| edit_distance(s, b) == 1)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, &cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != cb);
+            cur.push(sub.min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
 fn is_builtin_abbrev(abbrev: &str) -> bool {
     matches!(
         abbrev.to_ascii_lowercase().as_str(),
@@ -76,6 +137,9 @@ pub fn eval(pattern: &Pattern) -> Result<StitchGraph, ParseError> {
     let mut g = StitchGraph::new();
     let mut prev_round: VecDeque<NodeIndex> = VecDeque::new();
     let definitions: HashMap<String, String> = pattern.definitions.iter().cloned().collect();
+    for w in unknown_stitch_warnings(pattern, &definitions) {
+        g.warn(w);
+    }
 
     for (round_idx, round) in pattern.rounds.iter().enumerate() {
         let mut last_in_round: Option<NodeIndex> = None;
@@ -346,10 +410,11 @@ fn flatten_into(
                                 RawOp::RelativeStitch { abbrev, .. } => abbrev,
                             };
                             if !is_builtin_abbrev(inner_abbrev) {
-                                return Err(ParseError::UnexpectedToken(
+                                return Err(ParseError::Invalid(
                                     format!(
-                                        "raw DEF body '{abbrev}' may only use builtin stitch \
-                                         abbreviations, found '{inner_abbrev}'"
+                                        "DEF '{abbrev}' uses '{inner_abbrev}', but this kind of \
+                                         DEF body can only use the built-in stitches (ch, ss, \
+                                         sc, hdc, dc, tr)"
                                     ),
                                     0,
                                 ));
@@ -744,5 +809,27 @@ mod tests {
         for &idx in &g.rounds[1] {
             assert_eq!(g.graph[idx].def_origin.as_deref(), Some("shell"));
         }
+    }
+
+    #[test]
+    fn unknown_stitches_warn_with_a_suggestion() {
+        let pattern = parser::parse("6sc\n6scc, htr, 2sc\n").unwrap();
+        let g = eval(&pattern).unwrap();
+        assert!(
+            g.warnings
+                .iter()
+                .any(|w| w.contains("'scc'") && w.contains("did you mean sc?")),
+            "{:?}",
+            g.warnings
+        );
+        assert!(
+            g.warnings
+                .iter()
+                .any(|w| w.contains("'htr'") && w.contains("write hdc")),
+            "{:?}",
+            g.warnings
+        );
+        let ok = eval(&parser::parse("DEF: shell = 3dc\n6sc\n2shell\n").unwrap()).unwrap();
+        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
     }
 }

@@ -42,6 +42,8 @@
 //! - `QUARTER: col row tl tr bl br` - quarter stitches per corner.
 //! - `BACK: x1 y1 x2 y2 n` - backstitch between two grid points.
 //! - `KNOT: x y n` - French knot at a grid point.
+//! - `DONE: row ranges...` - stitching progress: squares marked finished
+//!   in that row, as 1-based columns and ranges, e.g. `DONE: 3 1-5 9`.
 
 use crate::chart::{Backstitch, BlendThread, Chart, Diagonal, Fabric, Floss, Knot, Partial};
 use crate::profile::GridCraft;
@@ -218,7 +220,54 @@ pub fn to_cgp(chart: &Chart) -> String {
             k.floss + 1
         ));
     }
+    for y in 0..chart.height {
+        let cols: Vec<usize> = (0..chart.width).filter(|&x| chart.is_done(x, y)).collect();
+        if !cols.is_empty() {
+            out.push_str(&format!("DONE: {} {}\n", y + 1, column_ranges(&cols)));
+        }
+    }
     out
+}
+
+/// 0-based sorted columns -> "1-3 7 9-10" (1-based).
+fn column_ranges(cols: &[usize]) -> String {
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < cols.len() {
+        let start = cols[i];
+        let mut end = start;
+        while i + 1 < cols.len() && cols[i + 1] == end + 1 {
+            i += 1;
+            end = cols[i];
+        }
+        parts.push(if start == end {
+            format!("{}", start + 1)
+        } else {
+            format!("{}-{}", start + 1, end + 1)
+        });
+        i += 1;
+    }
+    parts.join(" ")
+}
+
+/// "1-3 7" -> 0-based columns [0, 1, 2, 6].
+fn parse_column_ranges(tokens: &[&str], line_no: usize) -> Result<Vec<usize>, CgpError> {
+    let mut cols = Vec::new();
+    for t in tokens {
+        let (a, b) = t.split_once('-').unwrap_or((t, t));
+        let parse = |v: &str| {
+            v.parse::<usize>()
+                .ok()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| err(line_no, format!("bad column `{t}` in DONE")))
+        };
+        let (a, b) = (parse(a)?, parse(b)?);
+        if b < a || b - a > MAX_CELLS {
+            return Err(err(line_no, format!("bad column range `{t}` in DONE")));
+        }
+        cols.extend((a..=b).map(|c| c - 1));
+    }
+    Ok(cols)
 }
 
 /// "29x29" -> (29, 29); both at least 1.
@@ -318,6 +367,7 @@ pub fn parse_cgp(src: &str) -> Result<Chart, CgpError> {
     let mut size: Option<(usize, usize)> = None;
     let mut rows: Vec<(usize, usize, Vec<Option<u16>>)> = Vec::new();
     let mut pending: Vec<(usize, Pending)> = Vec::new();
+    let mut done_rows: Vec<(usize, usize, Vec<usize>)> = Vec::new();
 
     for (i, raw) in src.lines().enumerate() {
         let line_no = i + 1;
@@ -583,6 +633,15 @@ pub fn parse_cgp(src: &str) -> Result<Chart, CgpError> {
                 let floss = parse_required_ref(&t[2], line_no)?;
                 pending.push((line_no, Pending::Knot(Knot { at, floss })));
             }
+            "DONE" => {
+                let t: Vec<&str> = value.split_whitespace().collect();
+                let row = t
+                    .first()
+                    .and_then(|r| r.parse::<usize>().ok())
+                    .filter(|&r| r >= 1)
+                    .ok_or_else(|| err(line_no, "DONE needs a row number, e.g. `DONE: 3 1-5`"))?;
+                done_rows.push((line_no, row, parse_column_ranges(&t[1..], line_no)?));
+            }
             other => return Err(err(line_no, format!("unknown keyword `{other}`"))),
         }
     }
@@ -698,6 +757,16 @@ pub fn parse_cgp(src: &str) -> Result<Chart, CgpError> {
                 check_ref(k.floss, line_no)?;
                 chart.knots.push(k);
             }
+        }
+    }
+    // Progress last, once every stitch is in place (marks on unstitched
+    // squares are dropped rather than rejected).
+    for (line_no, row, cols) in done_rows {
+        if row > height || cols.iter().any(|&c| c >= width) {
+            return Err(err(line_no, "DONE marks a square outside the chart"));
+        }
+        for c in cols {
+            chart.set_done(c, row - 1, true);
         }
     }
     Ok(chart)
@@ -867,6 +936,42 @@ mod tests {
             let e = parse_cgp(&format!("{head}{bad}\n")).unwrap_err();
             assert_eq!(e.line, 4, "{bad}");
             assert!(e.message.contains(want), "{bad}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn progress_round_trips_as_done_ranges() {
+        let mut c = Chart::new(10, 2);
+        c.craft = GridCraft::CrossStitch;
+        let a = c.add_floss(Floss::free([0, 0, 0], 'X'));
+        for x in 0..10 {
+            c.set(x, 1, Some(a));
+        }
+        for x in [0, 1, 2, 6, 8, 9] {
+            c.set_done(x, 1, true);
+        }
+        let text = to_cgp(&c);
+        assert!(text.contains("DONE: 2 1-3 7 9-10\n"), "{text}");
+        let back = parse_cgp(&text).unwrap();
+        assert_eq!(back.done, c.done);
+        assert_eq!(to_cgp(&back), text);
+    }
+
+    #[test]
+    fn done_lines_are_checked() {
+        let base =
+            "CRAFT: cross-stitch\nTHREAD 1: CUSTOM - 000000 X 2 Black\nXSTITCH: 2x1\nROW 1: 1 .\n";
+        // A mark on an unstitched square is dropped, not an error.
+        let c = parse_cgp(&format!("{base}DONE: 1 1-2\n")).unwrap();
+        assert_eq!(c.done.len(), 1);
+        for bad in [
+            "DONE: 1 3",
+            "DONE: 2 1",
+            "DONE: x 1",
+            "DONE: 1 2-1",
+            "DONE: 1 0",
+        ] {
+            assert!(parse_cgp(&format!("{base}{bad}\n")).is_err(), "{bad}");
         }
     }
 }

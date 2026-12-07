@@ -9,6 +9,7 @@
 //! chart still costs a few hundred shapes per frame, not 40,000.
 
 use super::edit::{self, EditCommand, EditState};
+use super::locale;
 use abyssal_thread_core::ColorGrid;
 use abyssal_thread_crossstitch::chart::{COMMON_HOOPS_IN, HOOP_MARGIN_IN};
 use abyssal_thread_crossstitch::export::{
@@ -17,7 +18,7 @@ use abyssal_thread_crossstitch::export::{
 use abyssal_thread_crossstitch::threads::find_thread;
 use abyssal_thread_crossstitch::{
     Backstitch, BlendThread, Catalog, Chart, Clip, Corner, Diagonal, Fabric, Floss, GridCraft,
-    Knot, Partial, Region,
+    Knot, Partial, Progress, Region,
 };
 use abyssal_thread_imageimport::{quantize, resize_exact, ResizeFilter};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
@@ -49,6 +50,8 @@ enum Tool {
     Pick,
     /// Drag a rectangle to copy, cut, move, flip or rotate.
     Select,
+    /// Stitching mode: click/drag squares to mark them finished.
+    Mark,
 }
 
 /// The chart clipboard, shared by every chart editor (so a piece copied
@@ -372,38 +375,44 @@ pub fn size_ui(
         });
     match craft {
         GridCraft::Knitting => {
-            let mut sts = *per_inch * 4.0;
-            let mut rows = per_inch_y.unwrap_or(*per_inch) * 4.0;
+            // Shown per 4 in, or per 10 cm when metric.
+            let span_in = if locale::metric() {
+                10.0 / locale::CM_PER_IN
+            } else {
+                4.0
+            };
+            let mut sts = *per_inch * span_in;
+            let mut rows = per_inch_y.unwrap_or(*per_inch) * span_in;
             let a = ui.add(
                 egui::DragValue::new(&mut sts)
                     .range(4.0..=60.0)
                     .speed(0.1)
+                    .max_decimals(1)
                     .suffix(" sts"),
             );
             let b = ui.add(
                 egui::DragValue::new(&mut rows)
                     .range(4.0..=80.0)
                     .speed(0.1)
+                    .max_decimals(1)
                     .suffix(" rows"),
             );
-            ui.label("/ 4 in");
+            ui.label(if locale::metric() {
+                "/ 10 cm"
+            } else {
+                "/ 4 in"
+            });
             if a.changed() || b.changed() {
-                *per_inch = sts / 4.0;
-                *per_inch_y = Some(rows / 4.0);
+                *per_inch = sts / span_in;
+                *per_inch_y = Some(rows / span_in);
                 changed = true;
             }
         }
         GridCraft::Quilt => {
             let mut inches = 1.0 / per_inch.max(0.01);
-            if ui
-                .add(
-                    egui::DragValue::new(&mut inches)
-                        .range(0.5..=12.0)
-                        .speed(0.125)
-                        .suffix(" in finished"),
-                )
-                .changed()
-            {
+            let resp = locale::length_value(ui, &mut inches, 0.5..=12.0);
+            ui.label("finished");
+            if resp.changed() {
                 *per_inch = 1.0 / inches.max(0.125);
                 changed = true;
             }
@@ -554,6 +563,11 @@ pub struct CrossStitchState {
     pasting: Option<Clip>,
     /// Feedback from the last selection/clipboard command.
     edit_note: String,
+    /// Dim every square that doesn't use the selected color.
+    highlight: bool,
+    /// Cached `Chart::progress` (counting is a full pass over the chart),
+    /// cleared whenever the chart changes.
+    progress: Option<Progress>,
     /// Draw mirrored across the vertical / horizontal center line.
     mirror_x: bool,
     mirror_y: bool,
@@ -608,6 +622,8 @@ impl CrossStitchState {
             sel_anchor: None,
             pasting: None,
             edit_note: String::new(),
+            highlight: false,
+            progress: None,
             mirror_x: false,
             mirror_y: false,
             scroll_to: None,
@@ -660,6 +676,7 @@ impl CrossStitchState {
             }
         }
         self.chart = chart;
+        self.progress = None;
         self.selected = self
             .selected
             .min(self.chart.palette.len().saturating_sub(1));
@@ -917,7 +934,7 @@ fn apply_tool(state: &mut CrossStitchState, at: &PointerAt, input: &ToolInput) -
             false
         }
         // Selecting is handled by `select_input`.
-        Tool::Select => false,
+        Tool::Select | Tool::Mark => false,
         Tool::Pick => {
             if input.clicked {
                 if let Some(i) = floss_at(chart, at) {
@@ -1039,6 +1056,7 @@ fn tool_key(tool: Tool) -> Option<(egui::Key, &'static str)> {
         Tool::Select => (Key::S, "S"),
         Tool::Backstitch => (Key::B, "B"),
         Tool::Knot => (Key::K, "K"),
+        Tool::Mark => (Key::M, "M"),
         _ => return None,
     })
 }
@@ -1084,11 +1102,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             (Tool::Erase, "Erase", "Removes everything under the pointer."),
             (Tool::Pick, "Pick", "Eyedropper: click a square to select its color, then go back to the tool you were using. Alt+click does the same with any tool."),
             (Tool::Select, "Select", "Drag a rectangle, then copy (Ctrl+C), cut (Ctrl+X), delete (Del), flip or rotate it. Ctrl+V pastes; Ctrl+A selects everything."),
+            (Tool::Mark, "Mark done \u{2714}", "Stitching mode: click or drag over squares you've finished to mark them done; right-click or right-drag unmarks. Progress is saved in the pattern file."),
         ];
         let typing = ui.ctx().wants_keyboard_input();
         for (tool, label, tip) in tools {
             let allowed = match tool {
-                Tool::Full | Tool::Fill | Tool::Erase | Tool::Pick | Tool::Select => true,
+                Tool::Full | Tool::Fill | Tool::Erase | Tool::Pick | Tool::Select | Tool::Mark => {
+                    true
+                }
                 Tool::ThreeQuarter => craft.has_triangles(),
                 _ => craft.has_part_stitches(),
             };
@@ -1135,6 +1156,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     if let Some(cmd) = command {
         modified |= state.run_edit(cmd);
     }
+    if state.tool == Tool::Mark {
+        modified |= progress_bar(ui, state);
+    }
 
     ui.horizontal_wrapped(|ui| {
         ui.label("Zoom:").on_hover_text(
@@ -1171,6 +1195,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             .on_hover_text(mirror_tip);
         ui.separator();
         ui.checkbox(&mut state.show_symbols, "Symbols");
+        ui.checkbox(&mut state.highlight, "Highlight color").on_hover_text(
+            "Dim every square that doesn't use the selected color, to find what's left to stitch in it. Pick another color in the list to switch.",
+        );
         ui.separator();
         ui.label(&state.hover);
     });
@@ -1288,6 +1315,53 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
                         );
                     }
                 }
+            }
+        }
+
+        // Highlight: dim squares without the selected color.
+        if state.highlight {
+            let sel = state.selected as u16;
+            let dim = Color32::from_rgba_unmultiplied(17, 14, 20, 200);
+            for y in row0..row1 {
+                for x in col0..col1 {
+                    let uses = state.chart.get(x, y) == Some(sel)
+                        || state
+                            .chart
+                            .partial(x, y)
+                            .is_some_and(|p| p.flosses().contains(&sel));
+                    if !uses {
+                        let (fx, fy) = (x as f32, y as f32);
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                to_screen((fx, fy)),
+                                to_screen((fx + 1.0, fy + 1.0)),
+                            ),
+                            0.0,
+                            dim,
+                        );
+                    }
+                }
+            }
+        }
+        // Finished squares: shaded, with a tick once there's room.
+        let shade = Color32::from_rgba_unmultiplied(17, 14, 20, 150);
+        let tick = egui::Stroke::new((cmin * 0.1).max(1.0), Color32::from_rgb(233, 225, 231));
+        for &(y, x) in state
+            .chart
+            .done
+            .range((row0, 0)..(row1, 0))
+            .filter(|&&(y, x)| (col0..col1).contains(&x) && state.chart.is_done(x, y))
+        {
+            let (fx, fy) = (x as f32, y as f32);
+            painter.rect_filled(
+                egui::Rect::from_min_max(to_screen((fx, fy)), to_screen((fx + 1.0, fy + 1.0))),
+                0.0,
+                shade,
+            );
+            if cmin >= 8.0 {
+                let at = |dx: f32, dy: f32| to_screen((fx + dx, fy + dy));
+                painter.line_segment([at(0.22, 0.52), at(0.42, 0.72)], tick);
+                painter.line_segment([at(0.42, 0.72), at(0.78, 0.3)], tick);
             }
         }
 
@@ -1465,6 +1539,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             }
             (None, None) => format!("{place}: {empty}"),
         };
+        if chart.is_done(cx, cy) {
+            state.hover.push_str(" (done)");
+        }
 
         // Grid-point cursor and live preview for the line/point tools.
         if matches!(state.tool, Tool::Backstitch | Tool::Knot) {
@@ -1498,6 +1575,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
                     state.tool = Tool::Full;
                 }
             }
+            return;
+        }
+        if state.tool == Tool::Mark {
+            modified |= mark_input(state, at.cell, &input);
             return;
         }
         if state.tool == Tool::Select {
@@ -1550,7 +1631,83 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     });
     state.view_size = scroll.inner_rect.size();
 
+    if modified {
+        state.progress = None;
+    }
     modified
+}
+
+/// Stitching mode: held left button marks the square under the pointer
+/// done, held right button unmarks it. Returns whether a mark changed.
+fn mark_input(state: &mut CrossStitchState, (x, y): (usize, usize), input: &ToolInput) -> bool {
+    let changed = if input.primary_down {
+        state.chart.set_done(x, y, true)
+    } else if input.secondary_down {
+        state.chart.set_done(x, y, false)
+    } else {
+        false
+    };
+    if changed {
+        state.progress = None;
+    }
+    changed
+}
+
+/// The stitching-mode row: overall progress, and buttons to mark or clear
+/// the selected color. Returns whether any marks changed.
+fn progress_bar(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
+    let mut changed = false;
+    let progress = state
+        .progress
+        .get_or_insert_with(|| state.chart.progress())
+        .clone();
+    let (_, cells) = state.chart.craft.cell_word();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Progress:");
+        let pct = progress.fraction() * 100.0;
+        ui.add(
+            egui::ProgressBar::new(progress.fraction())
+                .desired_width(220.0)
+                .text(format!(
+                    "{} of {} {cells} ({pct:.0}%)",
+                    progress.done, progress.total
+                )),
+        );
+        let sel = state.selected as u16;
+        if let (Some(f), Some(&(d, t))) = (
+            state.chart.palette.get(state.selected),
+            progress.per_floss.get(state.selected),
+        ) {
+            ui.separator();
+            ui.label(format!("{}: {d} of {t}", f.label()));
+            if ui
+                .add_enabled(d < t, egui::Button::new("Mark color done"))
+                .on_hover_text("Mark every square using the selected color as done")
+                .clicked()
+            {
+                changed |= state.chart.set_floss_done(sel, true) > 0;
+            }
+            if ui
+                .add_enabled(d > 0, egui::Button::new("Unmark color"))
+                .clicked()
+            {
+                changed |= state.chart.set_floss_done(sel, false) > 0;
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(progress.done > 0, egui::Button::new("Clear all marks"))
+            .on_hover_text("Start over: unmark every square (Undo brings them back)")
+            .clicked()
+        {
+            state.chart.done.clear();
+            changed = true;
+        }
+    });
+    if changed {
+        state.progress = None;
+    }
+    changed
 }
 
 fn side_panel(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
@@ -1887,6 +2044,16 @@ fn side_panel(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     let mut merge = None;
     let selected_label = state.chart.palette.get(state.selected).map(|f| f.label());
     let catalog = state.catalog;
+    let marking = state.tool == Tool::Mark;
+    let per_floss = if marking {
+        state
+            .progress
+            .get_or_insert_with(|| state.chart.progress())
+            .per_floss
+            .clone()
+    } else {
+        Vec::new()
+    };
     for (i, f) in state.chart.palette.clone().iter().enumerate() {
         let resp = ui
             .horizontal(|ui| {
@@ -1897,6 +2064,13 @@ fn side_panel(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
                     None => String::new(),
                 };
                 ui.label(f.label()).on_hover_text(hover);
+                if let Some(&(d, t)) = per_floss.get(i) {
+                    if t > 0 && d == t {
+                        ui.weak("\u{2714} done");
+                    } else {
+                        ui.weak(format!("{d}/{t}"));
+                    }
+                }
                 r
             })
             .inner;
@@ -2874,5 +3048,36 @@ mod tests {
             s.tool = tool;
             assert!(!apply_tool(&mut s, &at(0.5, 0.5), &press()), "{tool:?}");
         }
+    }
+
+    #[test]
+    fn mark_tool_marks_and_unmarks_stitched_squares_only() {
+        let mut s = state();
+        s.chart.set(0, 0, Some(0));
+        s.tool = Tool::Mark;
+        let held = ToolInput {
+            primary_down: true,
+            ..input()
+        };
+        assert!(mark_input(&mut s, (0, 0), &held));
+        assert!(!mark_input(&mut s, (0, 0), &held), "already done");
+        assert!(!mark_input(&mut s, (1, 1), &held), "nothing stitched there");
+        assert_eq!(s.chart.progress().done, 1);
+        let right = ToolInput {
+            secondary_down: true,
+            ..input()
+        };
+        assert!(mark_input(&mut s, (0, 0), &right));
+        assert!(s.chart.done.is_empty());
+    }
+
+    #[test]
+    fn drawing_over_a_finished_square_unmarks_it() {
+        let mut s = state();
+        s.chart.set(2, 2, Some(0));
+        s.chart.set_done(2, 2, true);
+        s.tool = Tool::Erase;
+        apply_tool(&mut s, &at(2.5, 2.5), &press());
+        assert!(!s.chart.is_done(2, 2));
     }
 }

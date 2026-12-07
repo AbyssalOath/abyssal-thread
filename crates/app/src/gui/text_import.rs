@@ -444,7 +444,7 @@ pub fn show(
             .radio_value(
                 &mut state.size_mode,
                 SizeMode::Inches,
-                "Finished size (inches)",
+                format!("Finished size ({})", super::locale::length_unit()),
             )
             .clicked()
         {
@@ -471,22 +471,10 @@ pub fn show(
     } else {
         ui.horizontal(|ui| {
             ui.label("Gauge:");
-            size_changed |= ui
-                .add(
-                    egui::DragValue::new(&mut state.gauge_sts_per_4in)
-                        .range(1.0..=200.0)
-                        .speed(0.1),
-                )
-                .changed();
+            size_changed |= super::locale::gauge_value(ui, &mut state.gauge_sts_per_4in).changed();
             ui.label("sts,");
-            size_changed |= ui
-                .add(
-                    egui::DragValue::new(&mut state.gauge_rows_per_4in)
-                        .range(1.0..=200.0)
-                        .speed(0.1),
-                )
-                .changed();
-            ui.label("rows, per 4 inches");
+            size_changed |= super::locale::gauge_value(ui, &mut state.gauge_rows_per_4in).changed();
+            ui.label(format!("rows, {}", super::locale::gauge_span()));
         });
     }
 
@@ -512,25 +500,19 @@ pub fn show(
         }
         SizeMode::Inches => {
             ui.horizontal(|ui| {
-                ui.label("Width (inches):");
-                size_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut state.desired_width_in)
-                            .range(0.5..=200.0)
-                            .speed(0.1),
-                    )
-                    .changed();
+                ui.label(format!("Width ({}):", super::locale::length_unit()));
+                size_changed |=
+                    super::locale::length_value(ui, &mut state.desired_width_in, 0.5..=200.0)
+                        .changed();
             });
             ui.horizontal(|ui| {
-                ui.label("Height (inches):");
+                ui.label(format!("Height ({}):", super::locale::length_unit()));
                 let enabled = !state.lock_aspect;
                 size_changed |= ui
-                    .add_enabled(
-                        enabled,
-                        egui::DragValue::new(&mut state.desired_height_in)
-                            .range(0.5..=200.0)
-                            .speed(0.1),
-                    )
+                    .add_enabled_ui(enabled, |ui| {
+                        super::locale::length_value(ui, &mut state.desired_height_in, 0.5..=200.0)
+                    })
+                    .inner
                     .changed();
             });
             if size_changed {
@@ -602,12 +584,11 @@ pub fn show(
             "Stitch count"
         };
         ui.label(format!(
-            "{unit}: {} ({} x {}) \u{2192} approx finished size at this gauge: {:.1} in x {:.1} in",
+            "{unit}: {} ({} x {}) \u{2192} approx finished size at this gauge: {}",
             grid.width * grid.height,
             grid.width,
             grid.height,
-            est_w_in,
-            est_h_in,
+            super::locale::size(est_w_in, est_h_in),
         ));
         if state.filet_mode {
             ui.label(format!(

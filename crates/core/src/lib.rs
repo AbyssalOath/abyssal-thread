@@ -9,4 +9,4 @@ pub use colorgrid::ColorGrid;
 pub use craft::Craft;
 pub use geometry::Vec3;
 pub use graph::{StitchEdge, StitchGraph, StitchNode, TensionState};
-pub use stitch::StitchKind;
+pub use stitch::{CrochetTerms, StitchKind};

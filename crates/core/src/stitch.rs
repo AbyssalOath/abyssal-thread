@@ -1,5 +1,62 @@
 use serde::{Deserialize, Serialize};
 
+/// Which naming system to show crochet stitches in. The same stitch has
+/// different names in the US and the UK (a US "single crochet" is a UK
+/// "double crochet"), so this only ever changes display text - the DSL
+/// and saved files always use US abbreviations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CrochetTerms {
+    #[default]
+    Us,
+    Uk,
+}
+
+impl CrochetTerms {
+    pub fn label(self) -> &'static str {
+        match self {
+            CrochetTerms::Us => "US",
+            CrochetTerms::Uk => "UK",
+        }
+    }
+
+    /// A US base abbreviation in these terms ("sc" -> "dc" in UK terms).
+    /// Anything else (chains, slip stitches, inc/dec, custom stitches)
+    /// is the same in both.
+    pub fn abbrev(self, us: &str) -> String {
+        if self == CrochetTerms::Us {
+            return us.to_string();
+        }
+        match us {
+            "sc" => "dc",
+            "hdc" => "htr",
+            "dc" => "tr",
+            "tr" => "dtr",
+            other => other,
+        }
+        .to_string()
+    }
+
+    /// Full stitch name for a US base abbreviation, if it's a standard one.
+    pub fn name(self, us: &str) -> Option<&'static str> {
+        let uk = self == CrochetTerms::Uk;
+        Some(match us {
+            "ch" => "chain",
+            "ss" => "slip stitch",
+            "sc" if uk => "double crochet",
+            "sc" => "single crochet",
+            "hdc" if uk => "half treble crochet",
+            "hdc" => "half double crochet",
+            "dc" if uk => "treble crochet",
+            "dc" => "double crochet",
+            "tr" if uk => "double treble crochet",
+            "tr" => "treble crochet",
+            "inc" => "increase",
+            "dec" => "decrease",
+            _ => return None,
+        })
+    }
+}
+
 /// The kind of stitch a node represents. `Custom` covers user-defined
 /// stitches (e.g. a picot defined via `DEF: p = ...` in the language crate) -
 /// the geometry for those is resolved by the definition's expansion, not here.
@@ -181,9 +238,40 @@ impl StitchKind {
     /// Short display text for grid-editor cells and palette buttons - the
     /// same text you'd type in the DSL (e.g. "flo.sc", "inc", "dc").
     pub fn display_label(&self) -> String {
+        self.display_label_in(CrochetTerms::Us)
+    }
+
+    /// `display_label` in US or UK terms ("flo.sc" -> "flo.dc" in UK).
+    /// Custom stitches keep their own names.
+    pub fn display_label_in(&self, terms: CrochetTerms) -> String {
+        let base = match self {
+            StitchKind::Custom(name) => name.clone(),
+            _ => terms.abbrev(&self.base_abbrev()),
+        };
         match self.modifier_prefix() {
-            Some(prefix) => format!("{prefix}.{}", self.base_abbrev()),
-            None => self.base_abbrev(),
+            Some(prefix) => format!("{prefix}.{base}"),
+            None => base,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uk_terms_shift_each_stitch_one_name_up() {
+        let uk = CrochetTerms::Uk;
+        assert_eq!(StitchKind::SingleCrochet.display_label_in(uk), "dc");
+        assert_eq!(StitchKind::HalfDoubleCrochet.display_label_in(uk), "htr");
+        assert_eq!(StitchKind::DoubleCrochet.display_label_in(uk), "tr");
+        assert_eq!(StitchKind::TrebleCrochet.display_label_in(uk), "dtr");
+        assert_eq!(
+            StitchKind::FrontLoopOnly(Box::new(StitchKind::SingleCrochet)).display_label_in(uk),
+            "flo.dc"
+        );
+        assert_eq!(StitchKind::Chain.display_label_in(uk), "ch");
+        assert_eq!(StitchKind::Custom("dc".into()).display_label_in(uk), "dc");
+        assert_eq!(StitchKind::DoubleCrochet.display_label(), "dc");
     }
 }

@@ -9,7 +9,7 @@
 //! `ColorGrid`-only feature: this module's two functions are its whole
 //! pattern-generation surface.
 
-use abyssal_thread_core::ColorGrid;
+use abyssal_thread_core::{ColorGrid, CrochetTerms};
 
 /// The turning chain counted as the first row's first double crochet,
 /// per standard filet convention.
@@ -59,10 +59,21 @@ fn encode_row(grid: &ColorGrid, y: usize, block_color: [u8; 3]) -> Vec<Run> {
 /// direction - this always gives the chart-reading order and leaves that
 /// adjustment to the crocheter, rather than guessing a convention.
 pub fn write_instructions(grid: &ColorGrid, block_color: [u8; 3]) -> String {
+    write_instructions_in(grid, block_color, CrochetTerms::Us)
+}
+
+/// `write_instructions` naming the mesh's stitch in US ("dc") or UK
+/// ("tr") terms.
+pub fn write_instructions_in(
+    grid: &ColorGrid,
+    block_color: [u8; 3],
+    terms: CrochetTerms,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "Foundation chain: {} (a ch-{TURNING_CHAIN} at the start of row 1 counts as its first dc)\n\n",
-        starting_chain(grid.width)
+        "Foundation chain: {} {}\n\n",
+        starting_chain(grid.width),
+        turning_chain_note(terms)
     ));
     for y in 0..grid.height {
         let runs = encode_row(grid, y, block_color);
@@ -75,9 +86,24 @@ pub fn write_instructions(grid: &ColorGrid, block_color: [u8; 3]) -> String {
     out
 }
 
+/// "(a ch-3 at the start of row 1 counts as its first dc)", in `terms`.
+pub fn turning_chain_note(terms: CrochetTerms) -> String {
+    format!(
+        "(a ch-{TURNING_CHAIN} at the start of row 1 counts as its first {})",
+        terms.abbrev("dc")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uk_instructions_call_the_mesh_stitch_a_treble() {
+        let grid = ColorGrid::new(2, 1, SPACE);
+        let text = write_instructions_in(&grid, BLOCK, CrochetTerms::Uk);
+        assert!(text.contains("counts as its first tr)"), "{text}");
+    }
 
     const BLOCK: [u8; 3] = [0, 0, 0];
     const SPACE: [u8; 3] = [255, 255, 255];
