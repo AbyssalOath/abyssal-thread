@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Save after Open now saves to the opened file.** Previously Save kept
+  writing to `pattern.cgp` in the folder the app was started from.
+- The crash-recovery autosave moved from the temp directory (wiped on
+  reboot on many Linux distros) to the per-user data directory. An
+  autosave left in the old location by an earlier version is still
+  offered for recovery.
+- Ctrl+Z / Ctrl+Y no longer also undo the whole pattern while typing in
+  a text field.
+
+### Added
+- Unsaved-changes tracking: the window title shows the file name with a
+  `*` when there are unsaved changes, and New, Open and closing the
+  window ask whether to save first. Ctrl+S saves.
+
+### Changed
+- Save on a never-saved pattern asks where to save, suggesting a file
+  name from the pattern's name. Save As and Open start in the current
+  file's folder.
+- The toolbar shows the current file's name (full path on hover) instead
+  of raw load/save paths.
+- Opening a file or starting a new pattern clears undo history.
+- Removed an unused second copy of `egui` (0.27) from the app's
+  dependencies.
+
 ## [0.2.9] - 2026-09-26
 
 ### Added

@@ -1542,9 +1542,8 @@ mod tests {
         c.add_floss(floss("310", 'X'));
         c.add_floss(floss("666", 'O'));
         c.cells = vec![None; c.width * c.height];
-        for i in 0..400 {
-            c.cells[i] = Some(0); // 400 drills + 10% = 440 -> 3 bags of 200
-        }
+        // 400 drills + 10% = 440 -> 3 bags of 200
+        c.cells[..400].fill(Some(0));
         c.cells[500] = Some(1);
         let list = c.shopping_list();
         assert_eq!((list[0].used, list[0].buy), (400, 3));

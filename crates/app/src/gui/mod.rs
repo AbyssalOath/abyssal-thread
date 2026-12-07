@@ -39,14 +39,95 @@ const HISTORY_LIMIT: usize = 50;
 /// to a real `.cgp` file; this is the safety net for that, independent of
 /// undo/redo (which is in-memory only and dies with the process too).
 fn autosave_path() -> PathBuf {
+    match app_data_dir() {
+        Some(dir) => dir.join("autosave.cgp"),
+        None => legacy_autosave_path(),
+    }
+}
+
+/// Where autosaves used to live: the system temp dir. That's
+/// wiped on every reboot on many Linux distros (`/tmp` is a tmpfs), which
+/// defeats the point of crash recovery, so it's now only a fallback for
+/// when no per-user data dir can be found, and read once at startup so
+/// an autosave written by an older version isn't lost on upgrade.
+fn legacy_autosave_path() -> PathBuf {
     // Include the OS username so two accounts on a shared machine can't
-    // collide on the same autosave file - temp dirs are per-user on most
-    // desktop OSes already, but not guaranteed on every setup, and a
-    // tester's in-progress pattern is their own data.
+    // collide on the same autosave file.
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "unknown".to_string());
     std::env::temp_dir().join(format!("abyssal-thread-autosave-{user}.cgp"))
+}
+
+/// The per-user application data directory, created if missing:
+/// `$XDG_DATA_HOME/abyssal-thread` (default `~/.local/share/...`) on
+/// Linux/BSD, `~/Library/Application Support/Abyssal Thread` on macOS,
+/// `%LOCALAPPDATA%\Abyssal Thread` on Windows. `None` if the base
+/// directory can't be determined or created.
+fn app_data_dir() -> Option<PathBuf> {
+    let non_empty = |var: &str| {
+        std::env::var_os(var)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let dir = if cfg!(target_os = "windows") {
+        non_empty("LOCALAPPDATA")
+            .or_else(|| non_empty("APPDATA"))?
+            .join("Abyssal Thread")
+    } else if cfg!(target_os = "macos") {
+        non_empty("HOME")?.join("Library/Application Support/Abyssal Thread")
+    } else {
+        non_empty("XDG_DATA_HOME")
+            .or_else(|| non_empty("HOME").map(|h| h.join(".local/share")))?
+            .join("abyssal-thread")
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// A safe default file name (no extension) for a pattern named `name`:
+/// characters that are awkward or invalid in file names on some OS
+/// become `_`, and an empty or missing name becomes "pattern".
+fn file_stem_for(name: Option<&str>) -> String {
+    let cleaned: String = name
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.trim_matches('_').is_empty() {
+        "pattern".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Writes the autosave file. Failures are deliberately ignored: autosave
+/// is a background safety net and must never interrupt editing.
+fn write_autosave(contents: &str) {
+    let _ = std::fs::write(autosave_path(), contents);
+}
+
+/// Removes the autosave (and any older temp-dir one) after a
+/// deliberate close, where the person has already chosen to save or
+/// discard their changes, so they aren't offered "recovery" of work
+/// they knowingly closed.
+fn clear_autosave() {
+    let _ = std::fs::remove_file(autosave_path());
+    let _ = std::fs::remove_file(legacy_autosave_path());
+}
+
+/// Reads whichever autosave exists, preferring the current location.
+fn read_autosave() -> Option<String> {
+    std::fs::read_to_string(autosave_path())
+        .ok()
+        .or_else(|| std::fs::read_to_string(legacy_autosave_path()).ok())
 }
 
 /// Whether an expensive follow-up action (here: a full `layout_ring ->
@@ -78,6 +159,28 @@ enum ViewMode {
     Materials,
 }
 
+/// Something the person asked for that would replace or close the
+/// current pattern, held while the "save changes?" prompt is up (see
+/// `GoblinApp::request`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingAction {
+    /// Show the New Pattern picker.
+    New,
+    /// Show the Open file dialog.
+    Open,
+    /// Close the window.
+    Close,
+}
+
+/// What the person picked in the "save changes?" prompt.
+enum UnsavedChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+const APP_TITLE: &str = "Abyssal Thread";
+
 /// Decodes the bundled app icon into the RGBA form `eframe`'s window/
 /// taskbar icon needs. `include_bytes!` (not a runtime file read) because
 /// the packaged installers don't ship an `icons/` folder next to the
@@ -108,12 +211,13 @@ pub fn run(initial_input: Option<PathBuf>) -> anyhow::Result<()> {
         // want open.
         app.pending_recovery = None;
         app.show_new_pattern = false;
-        app.load_path = path.display().to_string();
-        app.load_from_path();
+        app.open_file(path);
     }
 
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_icon(load_app_icon()),
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_TITLE)
+            .with_icon(load_app_icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -164,8 +268,21 @@ pub struct GoblinApp {
     history: Vec<String>,
     future: Vec<String>,
     status: String,
-    load_path: String,
-    save_path: String,
+    /// The file the current pattern was last opened from or saved to;
+    /// `None` for a new, never-saved pattern. Plain "Save" writes here,
+    /// or asks for a location when it's `None`.
+    current_file: Option<PathBuf>,
+    /// `dsl_source` as of the last open/save/new. The pattern has unsaved
+    /// changes exactly when the two differ, so undoing back to the saved
+    /// state counts as clean again.
+    saved_source: String,
+    /// An action waiting on the "save changes?" prompt.
+    pending_action: Option<PendingAction>,
+    /// Set once unsaved changes have been dealt with for a window close,
+    /// so the close that follows isn't intercepted again.
+    close_confirmed: bool,
+    /// Last title sent to the OS window, so it's only resent on change.
+    window_title: String,
     export_svg_path: String,
     export_obj_path: String,
     export_legend_path: String,
@@ -257,8 +374,11 @@ impl Default for GoblinApp {
             history: Vec::new(),
             future: Vec::new(),
             status: String::new(),
-            load_path: String::new(),
-            save_path: "pattern.cgp".to_string(),
+            current_file: None,
+            saved_source: String::new(),
+            pending_action: None,
+            close_confirmed: false,
+            window_title: String::new(),
             export_svg_path: "chart.svg".to_string(),
             export_obj_path: "armature.obj".to_string(),
             export_legend_path: "legend.txt".to_string(),
@@ -288,6 +408,7 @@ impl Default for GoblinApp {
             update_downloading: false,
         };
         app.recompile_from_dsl();
+        app.saved_source = app.dsl_source.clone();
         // Silent startup check - see `poll_update_check`'s doc comment for
         // why failures here (most commonly: no internet) never surface to
         // the user.
@@ -298,7 +419,7 @@ impl Default for GoblinApp {
         // built and compiled, so declining recovery (or the file being
         // unreadable/empty) just leaves that normal blank start in place -
         // this is purely additive, not a precondition for startup to work.
-        if let Ok(recovered) = std::fs::read_to_string(autosave_path()) {
+        if let Some(recovered) = read_autosave() {
             if !recovered.trim().is_empty() && recovered != app.dsl_source {
                 app.pending_recovery = Some(recovered);
                 // Recovering picks the pattern; the picker comes back
@@ -387,7 +508,7 @@ impl GoblinApp {
                         // background, not a user-facing save action, and a
                         // transient disk issue here shouldn't surface as a
                         // confusing status message overwriting "Compiled OK."
-                        let _ = std::fs::write(autosave_path(), &self.dsl_source);
+                        write_autosave(&self.dsl_source);
                     }
                     Err(e) => self.status = format!("eval error: {e}"),
                 }
@@ -418,7 +539,7 @@ impl GoblinApp {
                     self.view_mode = ViewMode::Grid;
                 }
                 self.status = "Chart OK.".to_string();
-                let _ = std::fs::write(autosave_path(), &self.dsl_source);
+                write_autosave(&self.dsl_source);
             }
             Err(e) => self.status = format!("chart error: {e}"),
         }
@@ -493,8 +614,7 @@ impl GoblinApp {
                 _ => dialog.add_filter("Pattern", &["cgp"]),
             };
             if let Some(path) = dialog.pick_file() {
-                self.load_path = path.display().to_string();
-                self.load_from_path();
+                self.open_file(path);
             } else {
                 self.show_new_pattern = true;
             }
@@ -504,6 +624,7 @@ impl GoblinApp {
             Some(grid) => self.new_blank_chart(grid),
             None => self.new_blank_crochet(),
         }
+        self.mark_new_document(None);
         self.view_mode = match start {
             Start::Picture => ViewMode::ImageImport,
             Start::Text => ViewMode::TextImport,
@@ -618,41 +739,101 @@ impl GoblinApp {
         }
     }
 
-    fn load_from_path(&mut self) {
-        let is_oxs = Path::new(&self.load_path)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("oxs"));
-        if is_oxs {
-            self.load_oxs();
-            return;
-        }
-        match std::fs::read_to_string(&self.load_path) {
-            Ok(src) => {
-                self.push_history(self.dsl_source.clone());
-                self.dsl_source = src;
-                self.recompile_from_dsl();
-            }
-            Err(e) => self.status = format!("couldn't read {}: {e}", self.load_path),
+    /// Whether the pattern has changed since it was last opened, saved
+    /// or created.
+    fn is_dirty(&self) -> bool {
+        self.dsl_source != self.saved_source
+    }
+
+    /// The current file's name, or "Untitled" for a never-saved pattern.
+    fn display_name(&self) -> String {
+        self.current_file
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_string())
+    }
+
+    /// Makes what's now in `dsl_source` a fresh document tied to `file`:
+    /// clean, and with no undo history reaching back into whatever
+    /// pattern was open before. Without clearing history, undoing after
+    /// an Open and then saving would overwrite the opened file with the
+    /// previous pattern.
+    fn mark_new_document(&mut self, file: Option<PathBuf>) {
+        self.current_file = file;
+        self.saved_source = self.dsl_source.clone();
+        self.history.clear();
+        self.future.clear();
+    }
+
+    /// Runs `action` now if there's nothing unsaved, otherwise asks about
+    /// saving first (see `show_unsaved_prompt`).
+    fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.is_dirty() {
+            self.pending_action = Some(action);
+        } else {
+            self.perform(action, ctx);
         }
     }
 
-    fn load_oxs(&mut self) {
-        let text = match std::fs::read_to_string(&self.load_path) {
+    fn perform(&mut self, action: PendingAction, ctx: &egui::Context) {
+        match action {
+            PendingAction::New => self.show_new_pattern = true,
+            PendingAction::Open => self.open_dialog(),
+            PendingAction::Close => {
+                self.close_confirmed = true;
+                clear_autosave();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn open_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Pattern", &["cgp", "oxs"])
+            .add_filter("Abyssal Thread pattern (any craft)", &["cgp"])
+            .add_filter("OXS cross stitch (MacStitch/WinStitch/KXStitch)", &["oxs"]);
+        if let Some(dir) = self.current_file.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open_file(path);
+        }
+    }
+
+    /// Opens a `.cgp` or `.oxs` file as the current document. On a read
+    /// or OXS error the current pattern is left untouched.
+    fn open_file(&mut self, path: PathBuf) {
+        let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
-                self.status = format!("couldn't read {}: {e}", self.load_path);
+                self.status = format!("couldn't read {}: {e}", path.display());
                 return;
             }
         };
-        match abyssal_thread_crossstitch::parse_oxs(&text) {
+        let is_oxs = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("oxs"));
+        if is_oxs {
+            if !self.load_oxs(&path, &text) {
+                return;
+            }
+        } else {
+            self.dsl_source = text;
+            self.recompile_from_dsl();
+        }
+        self.mark_new_document(Some(path));
+    }
+
+    /// Loads OXS text into the chart editor. Returns whether it parsed.
+    fn load_oxs(&mut self, path: &Path, text: &str) -> bool {
+        match abyssal_thread_crossstitch::parse_oxs(text) {
             Ok(abyssal_thread_crossstitch::OxsImport {
                 mut chart,
                 warnings,
             }) => {
                 if chart.name.is_none() {
-                    chart.name = Path::new(&self.load_path)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned());
+                    chart.name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
                 }
                 self.xstitch = None;
                 self.load_chart(chart);
@@ -660,13 +841,57 @@ impl GoblinApp {
                 if !warnings.is_empty() {
                     self.status = format!("{} NOTE: {}", self.status, warnings.join("; "));
                 }
+                true
             }
-            Err(e) => self.status = format!("couldn't open {}: {e}", self.load_path),
+            Err(e) => {
+                self.status = format!("couldn't open {}: {e}", path.display());
+                false
+            }
         }
     }
 
-    fn save_to_path(&mut self) {
-        let is_oxs = Path::new(&self.save_path)
+    /// Saves to the current file, asking where first if there isn't one.
+    /// Returns whether the pattern was actually saved.
+    fn save(&mut self) -> bool {
+        match self.current_file.clone() {
+            Some(path) => self.write_to(path),
+            None => self.save_as(),
+        }
+    }
+
+    /// Asks where to save, then saves there. Returns whether it saved
+    /// (false if the dialog was cancelled or the write failed).
+    fn save_as(&mut self) -> bool {
+        let mut dialog = rfd::FileDialog::new();
+        dialog = if self.chart_supports_oxs() {
+            dialog
+                .add_filter(format!("{} pattern (.cgp)", self.craft.label()), &["cgp"])
+                .add_filter("OXS (MacStitch/WinStitch/KXStitch)", &["oxs"])
+        } else {
+            dialog.add_filter(format!("{} pattern", self.craft.label()), &["cgp"])
+        };
+        dialog = match &self.current_file {
+            Some(path) => {
+                if let Some(dir) = path.parent() {
+                    dialog = dialog.set_directory(dir);
+                }
+                dialog.set_file_name(self.display_name())
+            }
+            None => dialog.set_file_name(format!(
+                "{}.cgp",
+                file_stem_for(self.pattern_name.as_deref())
+            )),
+        };
+        match dialog.save_file() {
+            Some(path) => self.write_to(path),
+            None => false,
+        }
+    }
+
+    /// Writes the pattern to `path` (as OXS if the extension says so) and,
+    /// on success, makes `path` the current file.
+    fn write_to(&mut self, path: PathBuf) -> bool {
+        let is_oxs = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("oxs"));
         let contents = if is_oxs {
@@ -679,20 +904,111 @@ impl GoblinApp {
                         "OXS is a cross-stitch format - save {} charts as .cgp",
                         state.chart.craft.label().to_lowercase()
                     );
-                    return;
+                    return false;
                 }
                 None => {
                     self.status =
                         "OXS is a cross-stitch format - save crochet patterns as .cgp".to_string();
-                    return;
+                    return false;
                 }
             }
         } else {
             self.dsl_source.clone()
         };
-        match std::fs::write(&self.save_path, contents) {
-            Ok(()) => self.status = format!("saved to {}", self.save_path),
-            Err(e) => self.status = format!("couldn't write {}: {e}", self.save_path),
+        match std::fs::write(&path, contents) {
+            Ok(()) => {
+                self.status = format!("saved to {}", path.display());
+                self.current_file = Some(path);
+                self.saved_source = self.dsl_source.clone();
+                true
+            }
+            Err(e) => {
+                self.status = format!("couldn't write {}: {e}", path.display());
+                false
+            }
+        }
+    }
+
+    /// The modal "save changes?" prompt for `pending_action`. A dimmed
+    /// layer over the whole window swallows clicks meant for the app
+    /// underneath while it's up.
+    fn show_unsaved_prompt(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_action else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("unsaved_prompt_blocker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_rect(screen, egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(110));
+            });
+
+        let doing = match action {
+            PendingAction::New => "starting a new pattern",
+            PendingAction::Open => "opening another file",
+            PendingAction::Close => "closing",
+        };
+        let question = format!(
+            "Save changes to \"{}\" before {doing}?",
+            self.display_name()
+        );
+        let mut choice = None;
+        egui::Window::new("Unsaved changes")
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(question);
+                ui.weak("If you don't save, your changes will be lost.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        choice = Some(UnsavedChoice::Save);
+                    }
+                    if ui.button("Don't Save").clicked() {
+                        choice = Some(UnsavedChoice::Discard);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(UnsavedChoice::Cancel);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            choice = Some(UnsavedChoice::Cancel);
+        }
+        match choice {
+            None => {}
+            Some(UnsavedChoice::Cancel) => self.pending_action = None,
+            Some(UnsavedChoice::Discard) => {
+                self.pending_action = None;
+                self.perform(action, ctx);
+            }
+            Some(UnsavedChoice::Save) => {
+                // A cancelled Save As (or failed write) keeps the
+                // prompt up rather than carrying on and losing work.
+                if self.save() {
+                    self.pending_action = None;
+                    self.perform(action, ctx);
+                }
+            }
+        }
+    }
+
+    /// Keeps the OS window title showing the file name, with a leading
+    /// `*` while there are unsaved changes.
+    fn update_window_title(&mut self, ctx: &egui::Context) {
+        let title = format!(
+            "{}{} - {APP_TITLE}",
+            if self.is_dirty() { "*" } else { "" },
+            self.display_name()
+        );
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
         }
     }
 
@@ -964,6 +1280,20 @@ impl GoblinApp {
 
 impl eframe::App for GoblinApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_confirmed {
+            if self.pending_recovery.is_some() {
+                // Closing with the recovery prompt still up: keep the
+                // autosave so it's offered again next launch.
+            } else if self.is_dirty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_action = Some(PendingAction::Close);
+                ctx.request_repaint();
+            } else {
+                clear_autosave();
+            }
+        }
+        self.update_window_title(ctx);
+
         if let Some(recovered) = self.pending_recovery.clone() {
             let mut recover = false;
             let mut discard = false;
@@ -1013,12 +1343,23 @@ impl eframe::App for GoblinApp {
                 && ((i.key_pressed(egui::Key::Z) && i.modifiers.shift)
                     || i.key_pressed(egui::Key::Y))
         });
-        if undo_pressed {
+        // A focused text field (the DSL box, a name field...) handles
+        // Ctrl+Z itself; also undoing the whole pattern on the same
+        // keypress would undo twice.
+        let shortcuts_live = !ctx.wants_keyboard_input() && self.pending_action.is_none();
+        if shortcuts_live && undo_pressed {
             self.undo();
         }
-        if redo_pressed {
+        if shortcuts_live && redo_pressed {
             self.redo();
         }
+        let save_pressed =
+            ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::S));
+        if self.pending_action.is_none() && save_pressed {
+            self.save();
+        }
+
+        self.show_unsaved_prompt(ctx);
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1031,43 +1372,25 @@ impl eframe::App for GoblinApp {
                 ui.separator();
 
                 if ui.button("New...").clicked() {
-                    self.show_new_pattern = true;
+                    self.request(PendingAction::New, ctx);
                 }
                 if ui.button("Open...").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Pattern", &["cgp", "oxs"])
-                        .add_filter("Abyssal Thread pattern (any craft)", &["cgp"])
-                        .add_filter("OXS cross stitch (MacStitch/WinStitch/KXStitch)", &["oxs"])
-                        .pick_file()
-                    {
-                        self.load_path = path.display().to_string();
-                        self.load_from_path();
-                    }
+                    self.request(PendingAction::Open, ctx);
                 }
-                ui.label(&self.load_path);
-                ui.separator();
-
-                if ui.button("Save").clicked() {
-                    self.save_to_path();
+                if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+                    self.save();
                 }
                 if ui.button("Save As...").clicked() {
-                    let mut dialog = rfd::FileDialog::new();
-                    dialog = if self.chart_supports_oxs() {
-                        dialog
-                            .add_filter(format!("{} pattern (.cgp)", self.craft.label()), &["cgp"])
-                            .add_filter("OXS (MacStitch/WinStitch/KXStitch)", &["oxs"])
-                    } else {
-                        dialog.add_filter(format!("{} pattern", self.craft.label()), &["cgp"])
-                    };
-                    if let Some(path) = dialog
-                        .set_file_name(&self.save_path)
-                        .save_file()
-                    {
-                        self.save_path = path.display().to_string();
-                        self.save_to_path();
-                    }
+                    self.save_as();
                 }
-                ui.label(&self.save_path);
+                let file_label = ui.label(if self.is_dirty() {
+                    format!("{} (unsaved changes)", self.display_name())
+                } else {
+                    self.display_name()
+                });
+                if let Some(path) = &self.current_file {
+                    file_label.on_hover_text(path.display().to_string());
+                }
                 ui.separator();
 
                 if ui.button("Export SVG...").clicked() {
@@ -1490,5 +1813,29 @@ impl eframe::App for GoblinApp {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_stem_for;
+
+    #[test]
+    fn file_stem_keeps_ordinary_names() {
+        assert_eq!(file_stem_for(Some("Pepe hoop")), "Pepe hoop");
+        assert_eq!(file_stem_for(Some("granny-square_2")), "granny-square_2");
+    }
+
+    #[test]
+    fn file_stem_replaces_path_and_reserved_characters() {
+        assert_eq!(file_stem_for(Some("a/b\\c:d")), "a_b_c_d");
+        assert_eq!(file_stem_for(Some("  hat  ")), "hat");
+    }
+
+    #[test]
+    fn file_stem_falls_back_for_empty_names() {
+        assert_eq!(file_stem_for(None), "pattern");
+        assert_eq!(file_stem_for(Some("")), "pattern");
+        assert_eq!(file_stem_for(Some("///")), "pattern");
     }
 }

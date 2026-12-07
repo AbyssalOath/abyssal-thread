@@ -385,12 +385,21 @@ flatten. See `StitchNode::def_origin`'s doc comment for the full reasoning.
   that wouldn't parse back in - or would silently misclassify as an alias
   for lacking a `%` anywhere - can be inserted.
 
-**Working - crash recovery:** the live pattern is autosaved to a fixed
-temp-directory path on every successful compile. On the next launch, if a
-non-empty autosave differs from the fresh blank-canvas default, the app
-offers to recover it before rendering anything else - independent of (and
-a backstop for) the in-memory-only undo/redo history, which doesn't
-survive a crash or force-quit.
+**Working - crash recovery and unsaved changes:** the live pattern is
+autosaved on every successful compile to the per-user data directory
+(`~/.local/share/abyssal-thread/` on Linux, `~/Library/Application
+Support/Abyssal Thread/` on macOS, `%LOCALAPPDATA%\Abyssal Thread\` on
+Windows; not the temp dir, which many Linux distros wipe on reboot). On
+the next launch, if a non-empty autosave differs from the fresh
+blank-canvas default, the app offers to recover it before rendering
+anything else. A deliberate close (after saving or choosing "Don't Save")
+removes the autosave, so only crashes and force-quits leave one behind.
+The app tracks the file a pattern was opened from or saved to, and
+whether it has unsaved changes (shown as `*` in the window title): Save
+writes back to that file (asking where only for a never-saved pattern),
+and New, Open and closing the window ask to save unsaved changes first.
+Opening or starting a pattern clears undo history, so undo can't reach
+back into a different document and then be saved over the open file.
 
 **Working - printing:** "Export PDF..." and "Print..." generate a
 multi-page pattern PDF tiled across a chosen page size (US Letter or A4,

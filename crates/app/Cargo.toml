@@ -40,7 +40,6 @@ anyhow = { workspace = true }
 petgraph = { workspace = true }
 serde = { workspace = true }
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
-egui = "0.27"
 # OS-installed font enumeration for the Text tab's system-font dropdown.
 # Needs libfontconfig1-dev + libfreetype6-dev at build time on Linux;
 # Windows (DirectWrite) and macOS (Core Text) need nothing extra.
@@ -57,13 +56,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # cross-platform "send to printer" API in Rust than that.
 printpdf = "0.7"
 opener = "0.7"
-# Text-to-pattern rendering ("Text" tab / text_import.rs). Pinned to
-# imageproc 0.23 + rusttype 0.9 specifically because imageproc 0.24 requires
-# image ^0.25, which would conflict with the image 0.24 pin above (two
-# different major versions of `image` in the same binary means its
-# `DynamicImage` type is NOT the same type across the two - a real
-# compile-time incompatibility, not just an inconvenience). imageproc 0.23
-# is the newest release that still depends on image ^0.24.
+# Text-to-pattern rendering ("Text" tab / text_import.rs). imageproc's own
+# `image` dependency must resolve to the same major version as the `image`
+# pin above - two versions of `image` in one binary make their
+# `DynamicImage` types incompatible at compile time. imageproc 0.27 uses
+# image ^0.25, matching.
 imageproc = "0.27"
 ab_glyph = "0.2"
 # Update checking ("Check for Updates" / the startup check) - queries the
