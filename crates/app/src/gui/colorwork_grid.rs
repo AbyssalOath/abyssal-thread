@@ -19,7 +19,10 @@ use abyssal_thread_imageimport::ResizeFilter;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use image::DynamicImage;
 
-const CELL_SIZE: f32 = 14.0;
+/// Zoom limits, in screen px per cell; 100% is `DEFAULT_CELL_PX`.
+const DEFAULT_CELL_PX: f32 = 14.0;
+const MIN_CELL_PX: f32 = 2.0;
+const MAX_CELL_PX: f32 = 60.0;
 
 /// Whether the canvas-size controls are driven by direct stitch counts or
 /// by a desired finished size (converted through the gauge below). Mirrors
@@ -39,6 +42,8 @@ enum SizeMode {
 enum PaintMode {
     Pixel,
     Bucket,
+    /// Eyedropper: click a cell to select its color.
+    Pick,
 }
 
 /// Marks a `ColorworkGridState` as a filet-crochet mesh chart rather than
@@ -67,6 +72,17 @@ pub struct ColorworkGridState {
     /// persistent state so the picker doesn't reset every frame.
     pub new_color: [u8; 3],
     paint_mode: PaintMode,
+    /// The mode to go back to after a one-off eyedropper pick.
+    mode_before_pick: PaintMode,
+    /// Screen px per cell.
+    cell_px: f32,
+    /// Paint mirrored across the vertical / horizontal center line.
+    mirror_x: bool,
+    mirror_y: bool,
+    /// Scroll position to apply next frame (zoom-at-pointer, pan, Fit).
+    scroll_to: Option<egui::Vec2>,
+    /// Size of the grid's visible area last frame, for "Fit".
+    view_size: egui::Vec2,
     /// Cached render of the whole grid. Rebuilt only when `texture_dirty`
     /// is set (i.e. a cell actually changed color) - most frames do zero
     /// texture uploads.
@@ -110,6 +126,12 @@ impl ColorworkGridState {
             selected: 0,
             new_color: [128, 128, 128],
             paint_mode: PaintMode::Pixel,
+            mode_before_pick: PaintMode::Pixel,
+            cell_px: DEFAULT_CELL_PX,
+            mirror_x: false,
+            mirror_y: false,
+            scroll_to: None,
+            view_size: egui::Vec2::ZERO,
             texture: None,
             texture_dirty: true,
             size_mode: SizeMode::Stitches,
@@ -229,6 +251,81 @@ impl ColorworkGridState {
     /// Sets every cell in the canvas to `color` - the "splash"/background-
     /// fill request: paint the whole background in one click instead of
     /// clicking every cell individually.
+    /// Selects `color` (the eyedropper), adding it to the palette if it
+    /// isn't there yet - except on a filet chart, whose two colors are
+    /// fixed. Returns whether a color was selected.
+    fn pick_color(&mut self, color: [u8; 3]) -> bool {
+        match self.palette.iter().position(|&c| c == color) {
+            Some(i) => self.selected = i,
+            None if self.filet.is_none() => {
+                self.palette.push(color);
+                self.selected = self.palette.len() - 1;
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// Recolors every cell of color `from` to `to`. Returns whether any
+    /// cell changed.
+    fn replace_color(&mut self, from: [u8; 3], to: [u8; 3]) -> bool {
+        let mut changed = false;
+        for cell in self
+            .grid
+            .cells
+            .iter_mut()
+            .filter(|c| **c == from && from != to)
+        {
+            *cell = to;
+            changed = true;
+        }
+        if changed {
+            self.texture_dirty = true;
+        }
+        changed
+    }
+
+    /// The cells a paint action at `(x, y)` touches: itself plus its
+    /// reflections across whichever center lines mirroring is on for.
+    fn mirrored_cells(&self, x: usize, y: usize) -> Vec<(usize, usize)> {
+        let (w, h) = (self.grid.width, self.grid.height);
+        let mut cells = vec![(x, y)];
+        if self.mirror_x {
+            cells.push((w - 1 - x, y));
+        }
+        if self.mirror_y {
+            cells.push((x, h - 1 - y));
+        }
+        if self.mirror_x && self.mirror_y {
+            cells.push((w - 1 - x, h - 1 - y));
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    /// Paints (or bucket-fills) at `(x, y)` with the selected color, plus
+    /// the mirrored cells. Returns whether the grid changed.
+    fn paint_at(&mut self, x: usize, y: usize) -> bool {
+        let color = self.palette[self.selected];
+        let mut changed = false;
+        for (cx, cy) in self.mirrored_cells(x, y) {
+            if self.grid.get(cx, cy) == color {
+                continue;
+            }
+            match self.paint_mode {
+                PaintMode::Pixel => {
+                    self.grid.set(cx, cy, color);
+                    self.texture_dirty = true;
+                }
+                PaintMode::Bucket => self.flood_fill(cx, cy, color),
+                PaintMode::Pick => continue,
+            }
+            changed = true;
+        }
+        changed
+    }
+
     fn fill_all(&mut self, color: [u8; 3]) {
         for cell in self.grid.cells.iter_mut() {
             *cell = color;
@@ -511,6 +608,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.label("Palette:");
         let mut to_remove = None;
+        let mut replace = None;
         for (i, &[r, g, b]) in state.palette.clone().iter().enumerate() {
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
@@ -525,10 +623,49 @@ pub fn show(
             if response.clicked() {
                 state.selected = i;
             }
-            // Must always keep at least one color to paint with, and a
-            // filet chart's palette is locked to exactly its two colors -
+            // A filet chart's palette is locked to exactly its two colors -
             // block/space semantics assume there are no others.
-            if state.filet.is_none() && response.secondary_clicked() && state.palette.len() > 1 {
+            if state.filet.is_none() {
+                let selected = state.selected;
+                response.context_menu(|ui| {
+                    if i != selected {
+                        if ui
+                            .button("Replace on the grid with the selected color")
+                            .clicked()
+                        {
+                            replace = Some((i, false));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button("Merge into the selected color")
+                            .on_hover_text("Replace on the grid, then remove this swatch.")
+                            .clicked()
+                        {
+                            replace = Some((i, true));
+                            ui.close_menu();
+                        }
+                    } else {
+                        ui.weak("To replace this color, select another one first.");
+                    }
+                    // Must always keep at least one color to paint with.
+                    if ui
+                        .add_enabled(
+                            state.palette.len() > 1,
+                            egui::Button::new("Remove from palette"),
+                        )
+                        .on_hover_text("The grid keeps its colors; only the swatch goes.")
+                        .clicked()
+                    {
+                        to_remove = Some(i);
+                        ui.close_menu();
+                    }
+                });
+            }
+        }
+        if let Some((i, merge)) = replace {
+            let (from, to) = (state.palette[i], state.palette[state.selected]);
+            modified |= state.replace_color(from, to);
+            if merge {
                 to_remove = Some(i);
             }
         }
@@ -554,7 +691,7 @@ pub fn show(
     if state.filet.is_some() {
         ui.small("Select Block or Space, then click (or click-and-drag) a square to set it.");
     } else {
-        ui.small("Left-click a swatch to select it, right-click to remove it from the palette.");
+        ui.small("Left-click a swatch to select it, right-click to replace or remove it.");
         if let Some(picked) = recent.show(ui) {
             // Quick-add/-select rather than blindly pushing a duplicate -
             // reusing a color someone already picked here or in the shaped
@@ -585,22 +722,63 @@ pub fn show(
         ui.radio_value(&mut state.paint_mode, PaintMode::Pixel, "Pixel");
         ui.radio_value(&mut state.paint_mode, PaintMode::Bucket, "Bucket fill")
             .on_hover_text("Click a cell to flood-fill its whole connected same-color region, like a paint-bucket tool.");
+        if ui
+            .radio(state.paint_mode == PaintMode::Pick, "Pick color")
+            .on_hover_text("Eyedropper: click a cell to select its color, then go back to painting. Alt+click does the same in any mode.")
+            .clicked()
+            && state.paint_mode != PaintMode::Pick
+        {
+            state.mode_before_pick = state.paint_mode;
+            state.paint_mode = PaintMode::Pick;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Zoom:");
+        ui.add(egui::Slider::new(&mut state.cell_px, MIN_CELL_PX..=MAX_CELL_PX).show_value(false));
+        ui.label(format!("{:.0}%", state.cell_px / DEFAULT_CELL_PX * 100.0));
+        if ui
+            .button("Fit")
+            .on_hover_text("Zoom to show the whole grid")
+            .clicked()
+        {
+            let (w, h) = (state.grid.width as f32, state.grid.height as f32);
+            if state.view_size.x > 0.0 && w > 0.0 && h > 0.0 {
+                state.cell_px = (state.view_size.x / w)
+                    .min(state.view_size.y / h)
+                    .clamp(MIN_CELL_PX, MAX_CELL_PX);
+                state.scroll_to = Some(egui::Vec2::ZERO);
+            }
+        }
+        if ui.button("100%").clicked() {
+            state.cell_px = DEFAULT_CELL_PX;
+        }
+        ui.separator();
+        let tip = "Everything you paint is repeated on the other side of the grid's center line.";
+        ui.checkbox(&mut state.mirror_x, "Mirror left/right")
+            .on_hover_text(tip);
+        ui.checkbox(&mut state.mirror_y, "Mirror top/bottom")
+            .on_hover_text(tip);
     });
 
     ui.separator();
-    ui.label("Click, or click-and-drag, to paint. Scroll to pan around large grids.");
+    ui.label("Click, or click-and-drag, to paint. Ctrl+scroll zooms; middle-drag or Space+drag moves around; Alt+click picks up a color.");
 
     state.rebuild_texture_if_needed(ui.ctx());
     let Some(texture) = state.texture.clone() else {
         return modified;
     };
 
+    let cell = state.cell_px;
     let display_size = egui::vec2(
-        state.grid.width as f32 * CELL_SIZE,
-        state.grid.height as f32 * CELL_SIZE,
+        state.grid.width as f32 * cell,
+        state.grid.height as f32 * cell,
     );
 
-    egui::ScrollArea::both().show(ui, |ui| {
+    let mut area = egui::ScrollArea::both();
+    if let Some(offset) = state.scroll_to.take() {
+        area = area.scroll_offset(offset);
+    }
+    let scroll = area.show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(display_size, egui::Sense::click_and_drag());
         ui.painter().image(
             texture.id(),
@@ -610,24 +788,91 @@ pub fn show(
         );
 
         // Cell-boundary overlay, drawn as plain line segments rather than
-        // per-cell widgets - a few hundred cheap paint calls at most, not
-        // the O(width*height) widget cost this file used to have. Purely
-        // visual: lets you see individual cells while painting, matching
-        // Stitch Fiddle's grid lines.
-        let line_stroke = egui::Stroke::new(1.0_f32, Color32::from_black_alpha(60));
-        for col in 0..=state.grid.width {
-            let x = rect.min.x + col as f32 * CELL_SIZE;
-            ui.painter().line_segment(
-                [egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)],
-                line_stroke,
-            );
+        // per-cell widgets - only for the visible part, and only when
+        // cells are big enough for lines to help rather than smear.
+        let visible = ui.clip_rect().intersect(rect);
+        if cell >= 5.0 {
+            let line_stroke = egui::Stroke::new(1.0_f32, Color32::from_black_alpha(60));
+            let col0 = ((visible.min.x - rect.min.x) / cell).floor().max(0.0) as usize;
+            let col1 =
+                (((visible.max.x - rect.min.x) / cell).ceil() as usize).min(state.grid.width);
+            let row0 = ((visible.min.y - rect.min.y) / cell).floor().max(0.0) as usize;
+            let row1 =
+                (((visible.max.y - rect.min.y) / cell).ceil() as usize).min(state.grid.height);
+            for col in col0..=col1 {
+                let x = rect.min.x + col as f32 * cell;
+                ui.painter().line_segment(
+                    [egui::pos2(x, visible.min.y), egui::pos2(x, visible.max.y)],
+                    line_stroke,
+                );
+            }
+            for row in row0..=row1 {
+                let y = rect.min.y + row as f32 * cell;
+                ui.painter().line_segment(
+                    [egui::pos2(visible.min.x, y), egui::pos2(visible.max.x, y)],
+                    line_stroke,
+                );
+            }
         }
-        for row in 0..=state.grid.height {
-            let y = rect.min.y + row as f32 * CELL_SIZE;
-            ui.painter().line_segment(
-                [egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)],
-                line_stroke,
-            );
+        let axis = egui::Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(90, 200, 255, 200));
+        if state.mirror_x {
+            let x = rect.center().x;
+            ui.painter()
+                .line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], axis);
+        }
+        if state.mirror_y {
+            let y = rect.center().y;
+            ui.painter()
+                .line_segment([egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)], axis);
+        }
+
+        // Navigation: Ctrl+scroll zooms around the pointer; middle-drag
+        // or Space+drag pans. Applied next frame through `scroll_to`.
+        let viewport = ui.clip_rect();
+        let offset = viewport.min - rect.min;
+        let typing = ui.ctx().wants_keyboard_input();
+        let (zoom, pan_delta, panning, alt) = ui.input(|i| {
+            let space = !typing && i.key_down(egui::Key::Space);
+            let panning = i.pointer.middle_down() || (space && i.pointer.primary_down());
+            (i.zoom_delta(), i.pointer.delta(), panning, i.modifiers.alt)
+        });
+        if response.hovered() && zoom != 1.0 {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                let old = state.cell_px;
+                state.cell_px = (old * zoom).clamp(MIN_CELL_PX, MAX_CELL_PX);
+                let k = state.cell_px / old;
+                let content = pos - rect.min;
+                state.scroll_to = Some((content * k - (pos - viewport.min)).max(egui::Vec2::ZERO));
+            }
+        }
+        if panning && (response.hovered() || response.dragged()) {
+            state.scroll_to = Some((offset - pan_delta).max(egui::Vec2::ZERO));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            return;
+        }
+
+        // `hover_pos()` (rather than `interact_pointer_pos()`) so this
+        // doesn't depend on exactly when egui considers a widget
+        // "interacted with" - just: where is the pointer right now, is it
+        // inside our rect, which cell does that map to.
+        let Some(pos) = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| rect.contains(*p))
+        else {
+            return;
+        };
+        let local = pos - rect.min;
+        let (cx, cy) = (
+            ((local.x / cell) as usize).min(state.grid.width - 1),
+            ((local.y / cell) as usize).min(state.grid.height - 1),
+        );
+
+        // Eyedropper: the Pick mode, or Alt+click in any mode.
+        if response.clicked() && (alt || state.paint_mode == PaintMode::Pick) {
+            if state.pick_color(state.grid.get(cx, cy)) && state.paint_mode == PaintMode::Pick {
+                state.paint_mode = state.mode_before_pick;
+            }
+            return;
         }
 
         let pointer_down = ui.input(|i| i.pointer.primary_down());
@@ -638,39 +883,94 @@ pub fn show(
         let painting = match state.paint_mode {
             PaintMode::Pixel => response.hovered() && (pointer_down || response.clicked()),
             PaintMode::Bucket => response.clicked(),
+            PaintMode::Pick => false,
         };
-        if painting {
-            // `hover_pos()` (rather than `interact_pointer_pos()`) so this
-            // doesn't depend on exactly when egui considers a widget
-            // "interacted with" - just: where is the pointer right now,
-            // is it inside our rect, which cell does that map to.
-            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                if rect.contains(pos) {
-                    let local = pos - rect.min;
-                    let cx = (local.x / CELL_SIZE) as usize;
-                    let cy = (local.y / CELL_SIZE) as usize;
-                    if cx < state.grid.width && cy < state.grid.height {
-                        let new_color = state.palette[state.selected];
-                        match state.paint_mode {
-                            PaintMode::Pixel => {
-                                if state.grid.get(cx, cy) != new_color {
-                                    state.grid.set(cx, cy, new_color);
-                                    state.texture_dirty = true;
-                                    modified = true;
-                                }
-                            }
-                            PaintMode::Bucket => {
-                                if state.grid.get(cx, cy) != new_color {
-                                    state.flood_fill(cx, cy, new_color);
-                                    modified = true;
-                                }
-                            }
-                        }
-                    }
+        if painting && !alt && state.paint_at(cx, cy) {
+            modified = true;
+        }
+    });
+    state.view_size = scroll.inner_rect.size();
+
+    modified
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: [u8; 3] = [255, 255, 255];
+    const R: [u8; 3] = [200, 0, 0];
+    const B: [u8; 3] = [0, 0, 200];
+
+    fn state(w: usize, h: usize) -> ColorworkGridState {
+        let mut s = ColorworkGridState::from_grid(ColorGrid::new(w, h, W));
+        s.palette = vec![W, R];
+        s.selected = 1;
+        s
+    }
+
+    fn painted(s: &ColorworkGridState) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for y in 0..s.grid.height {
+            for x in 0..s.grid.width {
+                if s.grid.get(x, y) != W {
+                    out.push((x, y));
                 }
             }
         }
-    });
+        out
+    }
 
-    modified
+    #[test]
+    fn mirrored_painting_covers_every_enabled_reflection_once() {
+        let mut s = state(5, 4);
+        assert!(s.paint_at(0, 0));
+        assert_eq!(painted(&s), vec![(0, 0)]);
+        s.mirror_x = true;
+        s.paint_at(1, 1);
+        assert_eq!(painted(&s), vec![(0, 0), (1, 1), (3, 1)]);
+        s.mirror_y = true;
+        s.paint_at(0, 3);
+        assert!(painted(&s).contains(&(4, 0)));
+        // Center column with left/right mirroring is painted once.
+        assert_eq!(s.mirrored_cells(2, 1), vec![(2, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn mirrored_bucket_fill_fills_each_side() {
+        let mut s = state(4, 1);
+        s.grid.set(1, 0, B);
+        s.grid.set(2, 0, B); // splits the row into (0) and (3)
+        s.paint_mode = PaintMode::Bucket;
+        s.mirror_x = true;
+        assert!(s.paint_at(0, 0));
+        assert_eq!(s.grid.get(0, 0), R);
+        assert_eq!(s.grid.get(3, 0), R);
+        assert_eq!(s.grid.get(1, 0), B);
+    }
+
+    #[test]
+    fn pick_selects_existing_colors_and_adds_new_ones() {
+        let mut s = state(2, 1);
+        assert!(s.pick_color(W));
+        assert_eq!(s.selected, 0);
+        assert!(s.pick_color(B));
+        assert_eq!(s.palette.len(), 3);
+        assert_eq!(s.selected, 2);
+        // A filet chart's two colors are fixed.
+        s.filet = Some(FiletColors { block: R, space: W });
+        assert!(!s.pick_color([1, 2, 3]));
+        assert_eq!(s.palette.len(), 3);
+    }
+
+    #[test]
+    fn replace_color_recolors_every_matching_cell() {
+        let mut s = state(3, 1);
+        s.grid.set(0, 0, B);
+        s.grid.set(2, 0, B);
+        assert!(s.replace_color(B, R));
+        assert_eq!(s.grid.cells, vec![R, W, R]);
+        assert!(!s.replace_color(B, R), "nothing left to replace");
+        assert!(!s.replace_color(W, W));
+    }
 }

@@ -177,6 +177,29 @@ Both are pure functions over a `Chart` with no GUI or PDF knowledge;
 `export::instructions_text` picks the right one, and the editor, Materials
 tab, text export and PDF all call that.
 
+## `clip.rs` - selections, copy/paste, flip and rotate
+
+`Region` is a rectangle of squares; `Clip::copy` takes everything inside
+one (full and part stitches, plus backstitch lines and knots lying
+entirely within it) relative to its top-left, together with a copy of the
+palette. `Chart::paste` stamps a clip anywhere, even partly off the chart
+(what falls off is dropped), leaves squares the clip doesn't cover alone,
+and maps the clip's colors onto the chart with `add_floss`, so pasting
+into another chart adds the colors it's missing. `Chart::clear_region`
+is cut/delete.
+
+Flips and rotation (`flipped_horizontally`, `flipped_vertically`,
+`rotated_clockwise`) move cells and grid points directly. Part stitches
+are moved through their corners: each split triangle or quarter stitch is
+identified by the corner it fills (`triangle_corner` is the inverse of
+`Partial::split_side`), the corner is mapped, and `split_side` turns it
+back into a diagonal and side. That one rule handles every part-stitch
+shape, and the tests check it geometrically (four quarter turns or two
+flips give back the original).
+
+`Chart::replace_floss` / `merge_floss` (in `chart.rs`) back the editor's
+"Replace with" / "Merge into" palette actions.
+
 ## `export.rs` - SVG, info lines, materials text
 
 `info_lines` is the shared "design summary" (size, fabric, hoop, boards,

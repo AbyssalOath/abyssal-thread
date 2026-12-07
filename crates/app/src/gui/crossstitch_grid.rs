@@ -15,12 +15,13 @@ use abyssal_thread_crossstitch::export::{
 };
 use abyssal_thread_crossstitch::threads::find_thread;
 use abyssal_thread_crossstitch::{
-    Backstitch, BlendThread, Catalog, Chart, Corner, Diagonal, Fabric, Floss, GridCraft, Knot,
-    Partial,
+    Backstitch, BlendThread, Catalog, Chart, Clip, Corner, Diagonal, Fabric, Floss, GridCraft,
+    Knot, Partial, Region,
 };
 use abyssal_thread_imageimport::{quantize, resize_exact, ResizeFilter};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use image::DynamicImage;
+use std::sync::Mutex;
 
 /// Squares smaller than this (in screen px) don't get symbols drawn -
 /// they'd be unreadable smudges.
@@ -28,6 +29,10 @@ const MIN_SYMBOL_CELL_PX: f32 = 11.0;
 /// How close (in squares) the pointer must be to a backstitch line or
 /// knot for the eraser / right-click to remove it.
 const PICK_RADIUS: f32 = 0.3;
+/// Zoom limits, in screen px per square. 100% is `DEFAULT_CELL_PX`.
+const MIN_CELL_PX: f32 = 2.0;
+const MAX_CELL_PX: f32 = 60.0;
+const DEFAULT_CELL_PX: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -39,6 +44,187 @@ enum Tool {
     Knot,
     Fill,
     Erase,
+    /// Eyedropper: click a square to select its color.
+    Pick,
+    /// Drag a rectangle to copy, cut, move, flip or rotate.
+    Select,
+}
+
+/// The chart clipboard, shared by every chart editor (so a piece copied
+/// from one pattern can be pasted into another). In-app only, not the OS
+/// clipboard.
+static CLIPBOARD: Mutex<Option<Clip>> = Mutex::new(None);
+
+fn clipboard() -> Option<Clip> {
+    CLIPBOARD.lock().ok().and_then(|c| c.clone())
+}
+
+fn set_clipboard(clip: Clip) {
+    if let Ok(mut c) = CLIPBOARD.lock() {
+        *c = Some(clip);
+    }
+}
+
+/// Selection and clipboard commands (toolbar buttons and shortcuts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditCommand {
+    Copy,
+    Cut,
+    Delete,
+    Paste,
+    SelectAll,
+    FlipHorizontal,
+    FlipVertical,
+    Rotate,
+    Deselect,
+}
+
+/// Runs `cmd` on the selection (or, while pasting, on the piece being
+/// placed). Returns whether the chart changed.
+fn run_command(state: &mut CrossStitchState, cmd: EditCommand) -> bool {
+    let selection = state.selection;
+    match cmd {
+        EditCommand::SelectAll => {
+            state.tool = Tool::Select;
+            state.pasting = None;
+            state.selection = Some(Region {
+                x: 0,
+                y: 0,
+                width: state.chart.width,
+                height: state.chart.height,
+            });
+            false
+        }
+        EditCommand::Deselect => {
+            state.selection = None;
+            state.pasting = None;
+            state.sel_anchor = None;
+            false
+        }
+        EditCommand::Copy | EditCommand::Cut => {
+            let Some(r) = selection else { return false };
+            let clip = Clip::copy(&state.chart, r);
+            if clip.is_empty() {
+                state.edit_note = "Nothing to copy in the selection.".to_string();
+                return false;
+            }
+            set_clipboard(clip);
+            state.edit_note = format!("Copied {} x {}.", r.width, r.height);
+            if cmd == EditCommand::Cut {
+                state.chart.clear_region(r);
+                return true;
+            }
+            false
+        }
+        EditCommand::Delete => {
+            let Some(r) = selection else { return false };
+            let before = Clip::copy(&state.chart, r);
+            state.chart.clear_region(r);
+            !before.is_empty()
+        }
+        EditCommand::Paste => {
+            match clipboard() {
+                Some(clip) => {
+                    state.tool = Tool::Select;
+                    state.selection = None;
+                    state.pasting = Some(clip);
+                    state.edit_note =
+                        "Click to place. Shift+click places another; right-click or Esc stops."
+                            .to_string();
+                }
+                None => state.edit_note = "Nothing copied yet.".to_string(),
+            }
+            false
+        }
+        EditCommand::FlipHorizontal | EditCommand::FlipVertical | EditCommand::Rotate => {
+            let turn = |c: &Clip| match cmd {
+                EditCommand::FlipHorizontal => c.flipped_horizontally(),
+                EditCommand::FlipVertical => c.flipped_vertically(),
+                _ => c.rotated_clockwise(),
+            };
+            if let Some(clip) = &state.pasting {
+                state.pasting = Some(turn(clip));
+                return false;
+            }
+            let Some(r) = selection else { return false };
+            let clip = turn(&Clip::copy(&state.chart, r));
+            state.chart.clear_region(r);
+            state.chart.paste(&clip, r.x as isize, r.y as isize);
+            state.selection = Some(Region {
+                x: r.x,
+                y: r.y,
+                width: clip.width.min(state.chart.width - r.x),
+                height: clip.height.min(state.chart.height - r.y),
+            });
+            true
+        }
+    }
+}
+
+/// The other diagonal - what a half stitch becomes when mirrored.
+fn flip_diagonal(d: Diagonal) -> Diagonal {
+    match d {
+        Diagonal::Slash => Diagonal::Backslash,
+        Diagonal::Backslash => Diagonal::Slash,
+    }
+}
+
+/// The color under the pointer: a full stitch's, or for part stitches
+/// the one nearest the pointer (the triangle or corner it's in).
+fn floss_at(chart: &Chart, at: &PointerAt) -> Option<u16> {
+    let (cx, cy) = at.cell;
+    if let Some(i) = chart.get(cx, cy) {
+        return Some(i);
+    }
+    let corner = Corner::nearest(at.p.0 - cx as f32, at.p.1 - cy as f32);
+    match chart.partial(cx, cy)? {
+        Partial::Half { floss, .. } => Some(*floss),
+        Partial::Split {
+            diagonal,
+            first,
+            second,
+        } => {
+            let (d, is_first) = Partial::split_side(corner);
+            let near = if d == *diagonal {
+                if is_first {
+                    *first
+                } else {
+                    *second
+                }
+            } else {
+                None
+            };
+            near.or(*first).or(*second)
+        }
+        Partial::Quarters(q) => q[corner as usize].or_else(|| q.iter().flatten().next().copied()),
+    }
+}
+
+/// `at` reflected across the chart's vertical (`mx`) and/or horizontal
+/// (`my`) center line.
+fn mirrored(at: &PointerAt, w: usize, h: usize, mx: bool, my: bool) -> PointerAt {
+    PointerAt {
+        p: (
+            if mx { w as f32 - at.p.0 } else { at.p.0 },
+            if my { h as f32 - at.p.1 } else { at.p.1 },
+        ),
+        cell: (
+            if mx { w - 1 - at.cell.0 } else { at.cell.0 },
+            if my { h - 1 - at.cell.1 } else { at.cell.1 },
+        ),
+        snap: (
+            if mx {
+                2 * w as u32 - at.snap.0
+            } else {
+                at.snap.0
+            },
+            if my {
+                2 * h as u32 - at.snap.1
+            } else {
+                at.snap.1
+            },
+        ),
+    }
 }
 
 fn c32(rgb: [u8; 3]) -> Color32 {
@@ -371,6 +557,24 @@ pub struct CrossStitchState {
     hover: String,
     /// Grid point where an in-progress backstitch drag started.
     bs_start: Option<(u32, u32)>,
+    /// The drawing tool to go back to after a one-off eyedropper pick.
+    tool_before_pick: Tool,
+    /// The selected rectangle (Select tool).
+    selection: Option<Region>,
+    /// Square where an in-progress selection drag started.
+    sel_anchor: Option<(usize, usize)>,
+    /// A copied piece following the pointer, waiting to be placed.
+    pasting: Option<Clip>,
+    /// Feedback from the last selection/clipboard command.
+    edit_note: String,
+    /// Draw mirrored across the vertical / horizontal center line.
+    mirror_x: bool,
+    mirror_y: bool,
+    /// Scroll position to apply on the next frame (zoom-at-pointer,
+    /// panning, "Fit").
+    scroll_to: Option<egui::Vec2>,
+    /// Size of the chart's visible area last frame, for "Fit".
+    view_size: egui::Vec2,
     /// Kept (with the settings that produced the chart) when the chart
     /// came from Image/Text import, so resizing re-renders from the
     /// original instead of cropping - same reasoning as
@@ -405,13 +609,22 @@ impl CrossStitchState {
             chart,
             selected: 0,
             tool: Tool::Full,
-            cell_px: 16.0,
+            cell_px: DEFAULT_CELL_PX,
             show_symbols: true,
             texture: None,
             texture_dirty: true,
             hoop_in: 8.0,
             hover: String::new(),
             bs_start: None,
+            tool_before_pick: Tool::Full,
+            selection: None,
+            sel_anchor: None,
+            pasting: None,
+            edit_note: String::new(),
+            mirror_x: false,
+            mirror_y: false,
+            scroll_to: None,
+            view_size: egui::Vec2::ZERO,
             source_image: None,
             colors: 8,
             filter: ResizeFilter::Nearest,
@@ -463,6 +676,12 @@ impl CrossStitchState {
         self.selected = self
             .selected
             .min(self.chart.palette.len().saturating_sub(1));
+        if self
+            .selection
+            .is_some_and(|r| r.x + r.width > self.chart.width || r.y + r.height > self.chart.height)
+        {
+            self.selection = None;
+        }
         self.texture_dirty = true;
     }
 
@@ -691,6 +910,17 @@ fn apply_tool(state: &mut CrossStitchState, at: &PointerAt, input: &ToolInput) -
             }
             false
         }
+        // Selecting is handled by `select_input`.
+        Tool::Select => false,
+        Tool::Pick => {
+            if input.clicked {
+                if let Some(i) = floss_at(chart, at) {
+                    state.selected = i as usize;
+                    state.tool = state.tool_before_pick;
+                }
+            }
+            false
+        }
         Tool::Erase => {
             if !(input.primary_down || input.secondary_down) {
                 return false;
@@ -700,6 +930,111 @@ fn apply_tool(state: &mut CrossStitchState, at: &PointerAt, input: &ToolInput) -
             state.erase_lines_near(at.p) || squares
         }
     }
+}
+
+/// `apply_tool`, plus the same action reflected across whichever center
+/// lines mirroring is on for. Backstitch and the eyedropper aren't
+/// mirrored. Returns whether the chart changed.
+fn apply_tool_mirrored(state: &mut CrossStitchState, at: &PointerAt, input: &ToolInput) -> bool {
+    let (w, h) = (state.chart.width, state.chart.height);
+    // The tool in use for this action: a Pick click switches back to the
+    // previous tool inside `apply_tool`, and that must not then paint the
+    // mirrored squares.
+    let used = state.tool;
+    let mut changed = apply_tool(state, at, input);
+    let mirrors = [
+        (true, false, state.mirror_x),
+        (false, true, state.mirror_y),
+        (true, true, state.mirror_x && state.mirror_y),
+    ];
+    if !matches!(used, Tool::Backstitch | Tool::Pick | Tool::Select) {
+        for (mx, my, on) in mirrors {
+            if !on {
+                continue;
+            }
+            let m = mirrored(at, w, h, mx, my);
+            let same_spot = if state.tool == Tool::Knot {
+                m.snap == at.snap
+            } else {
+                m.cell == at.cell
+            };
+            if same_spot {
+                continue;
+            }
+            // A mirrored half stitch leans the other way (unless it's
+            // mirrored both ways, which is a half turn).
+            let tool = state.tool;
+            if let Tool::Half(d) = tool {
+                if mx != my {
+                    state.tool = Tool::Half(flip_diagonal(d));
+                }
+            }
+            changed |= apply_tool(state, &m, input);
+            state.tool = tool;
+        }
+    }
+    changed
+}
+
+/// Pointer handling for the Select tool: drag out a rectangle, or place
+/// the piece being pasted. Returns whether the chart changed.
+fn select_input(
+    state: &mut CrossStitchState,
+    cell: (usize, usize),
+    input: &ToolInput,
+    shift: bool,
+) -> bool {
+    if let Some(clip) = &state.pasting {
+        if input.secondary_clicked {
+            state.pasting = None;
+            return false;
+        }
+        if !input.clicked {
+            return false;
+        }
+        let (w, h) = (clip.width, clip.height);
+        let changed = state.chart.paste(clip, cell.0 as isize, cell.1 as isize);
+        state.selection = Some(Region {
+            x: cell.0,
+            y: cell.1,
+            width: w.min(state.chart.width - cell.0),
+            height: h.min(state.chart.height - cell.1),
+        });
+        if !shift {
+            state.pasting = None;
+            state.edit_note.clear();
+        }
+        return changed;
+    }
+    if input.secondary_clicked {
+        state.selection = None;
+        return false;
+    }
+    if input.primary_pressed {
+        state.sel_anchor = Some(cell);
+    }
+    if let (Some(anchor), true) = (state.sel_anchor, input.primary_down) {
+        state.selection = Some(Region::spanning(anchor, cell));
+    }
+    if input.primary_released {
+        state.sel_anchor = None;
+    }
+    false
+}
+
+/// Single-key tool shortcuts (no modifiers), shown in each tool's tooltip.
+fn tool_key(tool: Tool) -> Option<(egui::Key, &'static str)> {
+    use egui::Key;
+    Some(match tool {
+        Tool::Full => (Key::D, "D"),
+        Tool::Fill => (Key::F, "F"),
+        Tool::Erase => (Key::E, "E"),
+        Tool::Pick => (Key::I, "I"),
+        Tool::Select => (Key::S, "S"),
+        Tool::Backstitch => (Key::B, "B"),
+        Tool::Knot => (Key::K, "K"),
+        _ => return None,
+    })
 }
 
 struct ToolInput {
@@ -741,10 +1076,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             (Tool::Knot, "Knot \u{2022}", "Click a grid point to place a French knot. Right-click removes."),
             (Tool::Fill, "Fill", fill_tip.as_str()),
             (Tool::Erase, "Erase", "Removes everything under the pointer."),
+            (Tool::Pick, "Pick", "Eyedropper: click a square to select its color, then go back to the tool you were using. Alt+click does the same with any tool."),
+            (Tool::Select, "Select", "Drag a rectangle, then copy (Ctrl+C), cut (Ctrl+X), delete (Del), flip or rotate it. Ctrl+V pastes; Ctrl+A selects everything."),
         ];
+        let typing = ui.ctx().wants_keyboard_input();
         for (tool, label, tip) in tools {
             let allowed = match tool {
-                Tool::Full | Tool::Fill | Tool::Erase => true,
+                Tool::Full | Tool::Fill | Tool::Erase | Tool::Pick | Tool::Select => true,
                 Tool::ThreeQuarter => craft.has_triangles(),
                 _ => craft.has_part_stitches(),
             };
@@ -756,15 +1094,132 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             } else {
                 (label, tip)
             };
-            if ui.selectable_label(state.tool == tool, label).on_hover_text(tip).clicked() {
+            let tip = match tool_key(tool) {
+                Some((_, key)) => format!("{tip} ({key})"),
+                None => tip.to_string(),
+            };
+            let key_pressed = !typing
+                && tool_key(tool).is_some_and(|(key, _)| {
+                    ui.input(|i| i.modifiers.is_none() && i.key_pressed(key))
+                });
+            if ui.selectable_label(state.tool == tool, label).on_hover_text(tip).clicked()
+                || (key_pressed && state.tool != tool)
+            {
+                if tool == Tool::Pick && state.tool != Tool::Pick {
+                    state.tool_before_pick = state.tool;
+                }
+                if tool != Tool::Select {
+                    state.pasting = None;
+                    state.selection = None;
+                }
                 state.tool = tool;
                 state.bs_start = None;
             }
         }
     });
+    // Selection / clipboard commands: buttons while selecting, and the
+    // usual shortcuts whenever the chart editor is showing. Ctrl+C/X/V can
+    // arrive as clipboard events rather than key presses, so both count.
+    let mut command = None;
+    if !ui.ctx().wants_keyboard_input() {
+        command = ui.input(|i| {
+            let cmd = i.modifiers.command;
+            let event = |want: &egui::Event| i.events.iter().any(|e| e == want);
+            let paste_event = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            if event(&egui::Event::Copy) || (cmd && i.key_pressed(egui::Key::C)) {
+                Some(EditCommand::Copy)
+            } else if event(&egui::Event::Cut) || (cmd && i.key_pressed(egui::Key::X)) {
+                Some(EditCommand::Cut)
+            } else if paste_event || (cmd && i.key_pressed(egui::Key::V)) {
+                Some(EditCommand::Paste)
+            } else if cmd && i.key_pressed(egui::Key::A) {
+                Some(EditCommand::SelectAll)
+            } else if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
+                Some(EditCommand::Delete)
+            } else if i.key_pressed(egui::Key::Escape) {
+                Some(EditCommand::Deselect)
+            } else {
+                None
+            }
+        });
+    }
+    if state.tool == Tool::Select {
+        ui.horizontal_wrapped(|ui| {
+            let has_sel = state.selection.is_some();
+            let can_turn = has_sel || state.pasting.is_some();
+            let buttons = [
+                (EditCommand::Copy, "Copy", "Ctrl+C", has_sel),
+                (EditCommand::Cut, "Cut", "Ctrl+X", has_sel),
+                (EditCommand::Paste, "Paste", "Ctrl+V", clipboard().is_some()),
+                (EditCommand::Delete, "Delete", "Del", has_sel),
+                (EditCommand::FlipHorizontal, "Flip left/right", "", can_turn),
+                (EditCommand::FlipVertical, "Flip top/bottom", "", can_turn),
+                (
+                    EditCommand::Rotate,
+                    "Rotate",
+                    "a quarter turn clockwise",
+                    can_turn,
+                ),
+                (EditCommand::SelectAll, "Select all", "Ctrl+A", true),
+            ];
+            for (cmd, label, hint, enabled) in buttons {
+                let mut b = ui.add_enabled(enabled, egui::Button::new(label));
+                if !hint.is_empty() {
+                    b = b.on_hover_text(hint);
+                }
+                if b.clicked() {
+                    command = Some(cmd);
+                }
+            }
+            if let Some(r) = state.selection {
+                ui.weak(format!("{} x {} selected", r.width, r.height));
+            }
+            if !state.edit_note.is_empty() {
+                ui.weak(&state.edit_note);
+            }
+        });
+    }
+    if let Some(cmd) = command {
+        if run_command(state, cmd) {
+            state.texture_dirty = true;
+            modified = true;
+        }
+    }
+
     ui.horizontal_wrapped(|ui| {
-        ui.label("Zoom:");
-        ui.add(egui::Slider::new(&mut state.cell_px, 4.0..=40.0).show_value(false));
+        ui.label("Zoom:").on_hover_text(
+            "Ctrl+scroll over the chart to zoom. Middle-drag or Space+drag to move around.",
+        );
+        ui.add(egui::Slider::new(&mut state.cell_px, MIN_CELL_PX..=MAX_CELL_PX).show_value(false));
+        ui.label(format!("{:.0}%", state.cell_px / DEFAULT_CELL_PX * 100.0));
+        if ui
+            .button("Fit")
+            .on_hover_text("Zoom to show the whole chart")
+            .clicked()
+        {
+            let (w, h) = (state.chart.width as f32, state.chart.height as f32);
+            let aspect = state.chart.fabric.cell_aspect();
+            if state.view_size.x > 0.0 && w > 0.0 && h > 0.0 {
+                state.cell_px = (state.view_size.x / w)
+                    .min(state.view_size.y / (h * aspect))
+                    .clamp(MIN_CELL_PX, MAX_CELL_PX);
+                state.scroll_to = Some(egui::Vec2::ZERO);
+            }
+        }
+        if ui.button("100%").clicked() {
+            state.cell_px = DEFAULT_CELL_PX;
+        }
+        ui.separator();
+        let mirror_tip = if state.tool == Tool::Backstitch {
+            "Mirroring doesn't apply to backstitch."
+        } else {
+            "Everything you draw is repeated on the other side of the chart's center line."
+        };
+        ui.checkbox(&mut state.mirror_x, "Mirror left/right")
+            .on_hover_text(mirror_tip);
+        ui.checkbox(&mut state.mirror_y, "Mirror top/bottom")
+            .on_hover_text(mirror_tip);
+        ui.separator();
         ui.checkbox(&mut state.show_symbols, "Symbols");
         ui.separator();
         ui.label(&state.hover);
@@ -786,7 +1241,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     let (w, h) = (state.chart.width, state.chart.height);
     let size = egui::vec2(w as f32 * cw, h as f32 * ch);
 
-    egui::ScrollArea::both().show(ui, |ui| {
+    let mut area = egui::ScrollArea::both();
+    if let Some(offset) = state.scroll_to.take() {
+        area = area.scroll_offset(offset);
+    }
+    let scroll = area.show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         let painter = ui.painter_at(ui.clip_rect());
         painter.image(
@@ -954,6 +1413,58 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             );
         }
 
+        let axis = egui::Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(90, 200, 255, 200));
+        if state.mirror_x {
+            let x = rect.center().x;
+            painter.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], axis);
+        }
+        if state.mirror_y {
+            let y = rect.center().y;
+            painter.line_segment([egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)], axis);
+        }
+
+        if state.tool == Tool::Select && state.pasting.is_none() {
+            if let Some(r) = state.selection {
+                let sel = egui::Rect::from_min_max(
+                    to_screen((r.x as f32, r.y as f32)),
+                    to_screen(((r.x + r.width) as f32, (r.y + r.height) as f32)),
+                );
+                painter.rect_filled(sel, 0.0, Color32::from_rgba_unmultiplied(90, 200, 255, 30));
+                painter.rect_stroke(sel, 0.0, egui::Stroke::new(3.0_f32, Color32::BLACK));
+                painter.rect_stroke(
+                    sel,
+                    0.0,
+                    egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 200, 255)),
+                );
+            }
+        }
+
+        // Navigation: Ctrl+scroll zooms around the pointer; middle-drag
+        // or Space+drag pans. `scroll_to` is applied next frame.
+        let viewport = ui.clip_rect();
+        let offset = viewport.min - rect.min;
+        let typing = ui.ctx().wants_keyboard_input();
+        let (zoom, pan_delta, panning) = ui.input(|i| {
+            let space = !typing && i.key_down(egui::Key::Space);
+            let panning = i.pointer.middle_down() || (space && i.pointer.primary_down());
+            (i.zoom_delta(), i.pointer.delta(), panning)
+        });
+        if response.hovered() && zoom != 1.0 {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                let old_px = state.cell_px;
+                state.cell_px = (old_px * zoom).clamp(MIN_CELL_PX, MAX_CELL_PX);
+                let k = state.cell_px / old_px;
+                // Keep the chart point under the pointer where it is.
+                let content = pos - rect.min;
+                state.scroll_to = Some((content * k - (pos - viewport.min)).max(egui::Vec2::ZERO));
+            }
+        }
+        if panning && (response.hovered() || response.dragged()) {
+            state.scroll_to = Some((offset - pan_delta).max(egui::Vec2::ZERO));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            return;
+        }
+
         let pointer = ui
             .input(|i| i.pointer.hover_pos())
             .filter(|p| rect.contains(*p));
@@ -962,6 +1473,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             state.hover.clear();
             if released {
                 state.bs_start = None;
+                state.sel_anchor = None;
             }
             return;
         };
@@ -1028,11 +1540,65 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             clicked: response.clicked(),
             secondary_clicked: response.secondary_clicked(),
         });
-        if apply_tool(state, &at, &input) {
+        // Alt+click: eyedropper with any tool.
+        if input.clicked && ui.input(|i| i.modifiers.alt) {
+            if let Some(i) = floss_at(&state.chart, &at) {
+                state.selected = i as usize;
+                if state.tool == Tool::Erase {
+                    state.tool = Tool::Full;
+                }
+            }
+            return;
+        }
+        if state.tool == Tool::Select {
+            // Preview of the piece being pasted, top-left at the pointer.
+            if let Some(clip) = &state.pasting {
+                let (cx, cy) = at.cell;
+                for y in 0..clip.height {
+                    for x in 0..clip.width {
+                        let filled = clip.cells[y * clip.width + x].or_else(|| {
+                            clip.partials
+                                .get(&(y, x))
+                                .and_then(|p| p.flosses().first().copied())
+                        });
+                        let Some(f) = filled.and_then(|i| clip.palette.get(i as usize)) else {
+                            continue;
+                        };
+                        let (sx, sy) = ((cx + x) as f32, (cy + y) as f32);
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                to_screen((sx, sy)),
+                                to_screen((sx + 1.0, sy + 1.0)),
+                            ),
+                            0.0,
+                            c32(f.display_rgb()).gamma_multiply(0.75),
+                        );
+                    }
+                }
+                let outline = egui::Rect::from_min_max(
+                    to_screen((cx as f32, cy as f32)),
+                    to_screen(((cx + clip.width) as f32, (cy + clip.height) as f32)),
+                );
+                painter.rect_stroke(
+                    outline,
+                    0.0,
+                    egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 200, 255)),
+                );
+            }
+            let shift = ui.input(|i| i.modifiers.shift);
+            if select_input(state, at.cell, &input, shift) {
+                state.texture_dirty = true;
+                modified = true;
+            }
+            return;
+        }
+        let changed = apply_tool_mirrored(state, &at, &input);
+        if changed {
             state.texture_dirty = true;
             modified = true;
         }
     });
+    state.view_size = scroll.inner_rect.size();
 
     modified
 }
@@ -1367,6 +1933,9 @@ fn side_panel(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     });
     let usage = state.chart.usage();
     let mut remove = None;
+    let mut replace = None;
+    let mut merge = None;
+    let selected_label = state.chart.palette.get(state.selected).map(|f| f.label());
     let catalog = state.catalog;
     for (i, f) in state.chart.palette.clone().iter().enumerate() {
         let resp = ui
@@ -1450,6 +2019,30 @@ fn side_panel(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
                 }
                 ui.separator();
             }
+            match &selected_label {
+                Some(target) if i != state.selected => {
+                    if ui
+                        .button(format!("Replace with {target}"))
+                        .on_hover_text("Restitch everything in this color with the selected color. This color stays in the list, unused.")
+                        .clicked()
+                    {
+                        replace = Some(i);
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(format!("Merge into {target}"))
+                        .on_hover_text("Replace with the selected color, then remove this color from the list.")
+                        .clicked()
+                    {
+                        merge = Some(i);
+                        ui.close_menu();
+                    }
+                }
+                _ => {
+                    ui.weak("To replace this color, select another one first.");
+                }
+            }
+            ui.separator();
             if ui.button("Remove (empties every cell using it)").clicked() {
                 remove = Some(i);
                 ui.close_menu();
@@ -1459,9 +2052,19 @@ fn side_panel(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
     if state.chart.palette.is_empty() {
         ui.label("No colors yet - add one below.");
     } else if craft.has_part_stitches() {
-        ui.small("Click to select. Right-click for strands, blends, or to remove.");
+        ui.small("Click to select. Right-click for strands, blends, replace or remove.");
     } else {
-        ui.small("Click to select. Right-click to remove.");
+        ui.small("Click to select. Right-click to replace or remove.");
+    }
+    if let Some(i) = replace {
+        state.chart.replace_floss(i, state.selected);
+        state.texture_dirty = true;
+        modified = true;
+    }
+    if let Some(i) = merge {
+        state.selected = state.chart.merge_floss(i, state.selected);
+        state.texture_dirty = true;
+        modified = true;
     }
     if let Some(i) = remove {
         state.chart.remove_floss(i);
@@ -1760,6 +2363,278 @@ mod tests {
             clicked: true,
             ..input()
         }
+    }
+
+    fn drag(s: &mut CrossStitchState, from: (usize, usize), to: (usize, usize)) {
+        let pressed = ToolInput {
+            primary_pressed: true,
+            ..press()
+        };
+        select_input(s, from, &pressed, false);
+        select_input(s, to, &press(), false);
+        let released = ToolInput {
+            primary_released: true,
+            ..input()
+        };
+        select_input(s, to, &released, false);
+    }
+
+    /// The whole copy / cut / paste flow (one test, since the clipboard
+    /// is shared and tests run in parallel).
+    #[test]
+    fn select_copy_cut_and_paste() {
+        let mut s = state();
+        s.chart.set(0, 0, Some(0));
+        s.chart.set(1, 0, Some(1));
+        s.tool = Tool::Select;
+        drag(&mut s, (1, 0), (0, 0));
+        assert_eq!(
+            s.selection,
+            Some(Region {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 1
+            })
+        );
+        assert_eq!(s.sel_anchor, None);
+
+        assert!(
+            !run_command(&mut s, EditCommand::Copy),
+            "copy changes nothing"
+        );
+        assert!(run_command(&mut s, EditCommand::Cut));
+        assert_eq!(s.chart.get(0, 0), None);
+        assert_eq!(s.chart.get(1, 0), None);
+
+        run_command(&mut s, EditCommand::Paste);
+        assert!(s.pasting.is_some());
+        // Shift+click places and keeps pasting; a plain click places and stops.
+        assert!(select_input(&mut s, (2, 2), &press(), true));
+        assert!(s.pasting.is_some());
+        assert!(select_input(&mut s, (0, 3), &press(), false));
+        assert!(s.pasting.is_none());
+        assert_eq!((s.chart.get(2, 2), s.chart.get(3, 2)), (Some(0), Some(1)));
+        assert_eq!((s.chart.get(0, 3), s.chart.get(1, 3)), (Some(0), Some(1)));
+        assert_eq!(
+            s.selection,
+            Some(Region {
+                x: 0,
+                y: 3,
+                width: 2,
+                height: 1
+            })
+        );
+
+        // Pasting hanging off the right edge keeps what fits.
+        run_command(&mut s, EditCommand::Paste);
+        select_input(&mut s, (3, 0), &press(), false);
+        assert_eq!(s.chart.get(3, 0), Some(0));
+        assert_eq!(s.selection.map(|r| r.width), Some(1));
+
+        // Copying an empty area leaves the clipboard alone.
+        s.selection = Some(Region {
+            x: 0,
+            y: 1,
+            width: 1,
+            height: 1,
+        });
+        run_command(&mut s, EditCommand::Copy);
+        assert_eq!(clipboard().map(|c| c.width), Some(2));
+    }
+
+    #[test]
+    fn flip_and_rotate_work_in_place_on_the_selection() {
+        let mut s = state();
+        s.chart.set(0, 0, Some(0));
+        s.chart.set(1, 0, Some(1));
+        s.selection = Some(Region {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 1,
+        });
+        assert!(run_command(&mut s, EditCommand::FlipHorizontal));
+        assert_eq!((s.chart.get(0, 0), s.chart.get(1, 0)), (Some(1), Some(0)));
+        assert!(run_command(&mut s, EditCommand::Rotate));
+        assert_eq!(
+            s.selection,
+            Some(Region {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 2
+            })
+        );
+        assert_eq!((s.chart.get(0, 0), s.chart.get(0, 1)), (Some(1), Some(0)));
+        assert_eq!(s.chart.get(1, 0), None);
+    }
+
+    #[test]
+    fn rotating_near_the_edge_keeps_the_selection_on_the_chart() {
+        let mut s = state(); // 4 x 4
+        s.selection = Some(Region {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 2,
+        });
+        run_command(&mut s, EditCommand::Rotate); // becomes 2 wide, 3 tall
+        assert_eq!(
+            s.selection,
+            Some(Region {
+                x: 1,
+                y: 2,
+                width: 2,
+                height: 2
+            })
+        );
+    }
+
+    #[test]
+    fn select_all_delete_and_deselect() {
+        let mut s = state();
+        s.chart.set(3, 3, Some(1));
+        run_command(&mut s, EditCommand::SelectAll);
+        assert_eq!(s.tool, Tool::Select);
+        assert!(run_command(&mut s, EditCommand::Delete));
+        assert!(s.chart.cells.iter().all(Option::is_none));
+        assert!(
+            !run_command(&mut s, EditCommand::Delete),
+            "nothing left to delete"
+        );
+        run_command(&mut s, EditCommand::Deselect);
+        assert_eq!(s.selection, None);
+        // Right-click also clears it.
+        s.selection = Some(Region {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        });
+        let right = ToolInput {
+            secondary_clicked: true,
+            ..input()
+        };
+        select_input(&mut s, (0, 0), &right, false);
+        assert_eq!(s.selection, None);
+    }
+
+    #[test]
+    fn mirror_left_right_repeats_full_stitches_on_the_other_side() {
+        let mut s = state();
+        s.mirror_x = true;
+        s.selected = 1;
+        assert!(apply_tool_mirrored(&mut s, &at(0.5, 2.5), &press()));
+        assert_eq!(s.chart.get(0, 2), Some(1));
+        assert_eq!(s.chart.get(3, 2), Some(1));
+        assert_eq!(s.chart.cells.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn mirror_both_ways_fills_four_corners() {
+        let mut s = state();
+        (s.mirror_x, s.mirror_y) = (true, true);
+        apply_tool_mirrored(&mut s, &at(0.5, 0.5), &press());
+        for (x, y) in [(0, 0), (3, 0), (0, 3), (3, 3)] {
+            assert_eq!(s.chart.get(x, y), Some(0), "({x},{y})");
+        }
+        assert_eq!(s.chart.cells.iter().flatten().count(), 4);
+    }
+
+    #[test]
+    fn mirrored_half_stitches_lean_the_other_way() {
+        let mut s = state();
+        s.mirror_x = true;
+        s.tool = Tool::Half(Diagonal::Slash);
+        apply_tool_mirrored(&mut s, &at(0.5, 0.5), &press());
+        assert!(matches!(
+            s.chart.partial(0, 0),
+            Some(Partial::Half {
+                diagonal: Diagonal::Slash,
+                ..
+            })
+        ));
+        assert!(matches!(
+            s.chart.partial(3, 0),
+            Some(Partial::Half {
+                diagonal: Diagonal::Backslash,
+                ..
+            })
+        ));
+        assert_eq!(s.tool, Tool::Half(Diagonal::Slash), "tool is restored");
+    }
+
+    #[test]
+    fn mirrored_three_quarters_and_knots_land_in_mirrored_spots() {
+        let mut s = state();
+        s.mirror_x = true;
+        s.tool = Tool::ThreeQuarter;
+        // Near the top-left corner of (0,0) -> top-right of (3,0).
+        apply_tool_mirrored(&mut s, &at(0.2, 0.1), &press());
+        assert_eq!(
+            s.chart.partial(3, 0),
+            Some(&Partial::Split {
+                diagonal: Diagonal::Backslash,
+                first: None,
+                second: Some(0),
+            })
+        );
+        s.tool = Tool::Knot;
+        apply_tool_mirrored(&mut s, &at(1.0, 1.0), &press());
+        let mut spots: Vec<_> = s.chart.knots.iter().map(|k| k.at).collect();
+        spots.sort();
+        assert_eq!(spots, vec![(2, 2), (6, 2)]);
+    }
+
+    #[test]
+    fn the_center_column_is_not_drawn_twice() {
+        let mut c = Chart::new(5, 1);
+        c.add_floss(Floss::from_thread(find_dmc("310").unwrap(), 'X'));
+        let mut s = CrossStitchState::new(c);
+        s.mirror_x = true;
+        s.tool = Tool::Half(Diagonal::Slash);
+        apply_tool_mirrored(&mut s, &at(2.5, 0.5), &press());
+        // Mirroring onto itself would have flipped it to `\`.
+        assert!(matches!(
+            s.chart.partial(2, 0),
+            Some(Partial::Half {
+                diagonal: Diagonal::Slash,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn eyedropper_selects_the_color_and_returns_to_the_previous_tool() {
+        let mut s = state();
+        s.chart.set(2, 1, Some(1));
+        s.mirror_x = true;
+        s.tool_before_pick = Tool::Full;
+        s.tool = Tool::Pick;
+        s.selected = 0;
+        assert!(!apply_tool_mirrored(&mut s, &at(2.5, 1.5), &press()));
+        assert_eq!(s.selected, 1);
+        assert_eq!(s.tool, Tool::Full);
+        // Picking didn't paint the mirrored square.
+        assert_eq!(s.chart.get(1, 1), None);
+    }
+
+    #[test]
+    fn eyedropper_picks_the_triangle_under_the_pointer() {
+        let mut s = state();
+        s.chart.set_partial(
+            0,
+            0,
+            Partial::Split {
+                diagonal: Diagonal::Slash,
+                first: Some(0),
+                second: Some(1),
+            },
+        );
+        assert_eq!(floss_at(&s.chart, &at(0.1, 0.1)), Some(0));
+        assert_eq!(floss_at(&s.chart, &at(0.9, 0.9)), Some(1));
+        assert_eq!(floss_at(&s.chart, &at(2.5, 2.5)), None);
     }
 
     #[test]

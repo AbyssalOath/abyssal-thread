@@ -6,6 +6,7 @@
 
 pub mod cgp;
 pub mod chart;
+pub mod clip;
 pub mod color;
 pub mod export;
 pub mod knit;
@@ -19,6 +20,7 @@ pub use chart::{
     Backstitch, BlendThread, Chart, Corner, Diagonal, Fabric, Floss, Knot, Partial, ShoppingItem,
     Usage,
 };
+pub use clip::{Clip, Region};
 pub use oxs::{parse_oxs, to_oxs, OxsImport};
 pub use profile::GridCraft;
 pub use threads::Catalog;

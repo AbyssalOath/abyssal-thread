@@ -39,7 +39,31 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Example patterns** for cross stitch, knitting, quilting and fuse beads
   in `examples/`, with a test that opens every example.
 
+- **Select, copy, cut and paste** in the chart editor (every chart craft):
+  a Select tool to drag out a rectangle, then Copy (Ctrl+C), Cut (Ctrl+X),
+  Delete, Flip left/right, Flip top/bottom and Rotate; Ctrl+V pastes a
+  piece that follows the pointer until you click (Shift+click to stamp
+  again). Part stitches, backstitch and knots come along, flipped and
+  rotated correctly, and pasting into another pattern adds any colors it's
+  missing. Ctrl+A selects the whole chart, Esc clears the selection.
+- **Eyedropper:** a Pick tool in the chart editor and a Pick color mode in
+  the crochet grid select the color you click; Alt+click does it from any
+  tool.
+- **Replace and merge colors:** right-click a color for "Replace with" /
+  "Merge into" the selected color, across full and part stitches,
+  backstitch and knots (chart editor) or every cell (crochet grid).
+- **Mirror drawing** left/right and/or top/bottom in both editors, with
+  the center lines shown. Mirrored half stitches lean the other way.
+- **Zoom and pan:** Ctrl+scroll zooms around the pointer, middle-drag or
+  Space+drag moves around, plus Fit and 100% buttons and a zoom readout,
+  in both editors. The crochet grid could not zoom at all before; the
+  chart editor can now zoom out further for big charts.
+- **Tool shortcuts** in the chart editor: D draw, F fill, E erase, I pick,
+  S select, B backstitch, K knot (shown in each tool's tooltip).
+
 ### Changed
+- Right-clicking a crochet palette swatch opens a menu (replace, merge,
+  remove) instead of removing the color straight away.
 - Exports (PDF, SVG, legend, OBJ) default to the pattern's own name and
   folder instead of `chart.svg`/`pattern.pdf` in the working directory.
 - View tabs use plain text labels instead of emoji, which some systems

@@ -14,6 +14,13 @@ worth poking at, roughly in order of "most likely to have rough edges":
   - **Edit in the chart editor:** draw, fill, erase, and the craft's own
     tools - cross stitch's half/3/4/1/4 stitches, backstitch (drag
     between grid points) and knots; quilting's triangle (HST) tool.
+  - **Selecting and pasting:** with the Select tool (S), drag a
+    rectangle, then copy/cut/paste (Ctrl+C/X/V), flip and rotate it -
+    especially with part stitches or backstitch inside. Paste into a
+    different pattern too.
+  - **Mirror, eyedropper, replace color:** draw with mirroring on;
+    Alt+click to pick up a color; right-click a color to replace or merge
+    it. Ctrl+scroll to zoom and middle-drag to move around a big chart.
   - **Materials tab and PDF:** do the shopping list amounts seem sane
     (skeins, bags, pixelsquares, quilt yardage)? Does the PDF print and
     line up across pages? For knitting and quilting, do the written

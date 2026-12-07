@@ -588,6 +588,46 @@ impl Chart {
         });
     }
 
+    /// Restitches everything in palette entry `from` - full and part
+    /// stitches, backstitch and knots - in `to` instead. `from` stays in
+    /// the palette, now unused. Backstitch lines or knots that become
+    /// exact duplicates are dropped. Out-of-range indices do nothing.
+    pub fn replace_floss(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.palette.len() || to >= self.palette.len() {
+            return;
+        }
+        let (from, to) = (from as u16, to as u16);
+        self.remap_floss(|i| Some(if i == from { to } else { i }));
+        let mut seen = Vec::new();
+        self.backstitches.retain(|b| {
+            let key = (b.floss, b.from.min(b.to), b.from.max(b.to));
+            let new = !seen.contains(&key);
+            seen.push(key);
+            new
+        });
+        let mut seen = Vec::new();
+        self.knots.retain(|k| {
+            let new = !seen.contains(&k.at);
+            seen.push(k.at);
+            new
+        });
+    }
+
+    /// `replace_floss`, then removes `from` from the palette. Returns
+    /// `into`'s index afterwards (it shifts down if it came after `from`).
+    pub fn merge_floss(&mut self, from: usize, into: usize) -> usize {
+        if from == into || from >= self.palette.len() || into >= self.palette.len() {
+            return into;
+        }
+        self.replace_floss(from, into);
+        self.remove_floss(from);
+        if into > from {
+            into - 1
+        } else {
+            into
+        }
+    }
+
     /// Rewrites every floss reference through `remap` (`None` = remove
     /// that stitch). The palette itself is the caller's job.
     fn remap_floss(&mut self, remap: impl Fn(u16) -> Option<u16> + Copy) {
@@ -1242,6 +1282,69 @@ mod tests {
 
     fn floss(code: &str, symbol: char) -> Floss {
         Floss::from_thread(find_dmc(code).unwrap(), symbol)
+    }
+
+    #[test]
+    fn replace_floss_restitches_every_kind_of_stitch() {
+        let mut c = Chart::new(3, 1);
+        let a = c.add_floss(floss("310", 'X'));
+        let b = c.add_floss(floss("666", 'O'));
+        c.set(0, 0, Some(a));
+        c.set(1, 0, Some(b));
+        c.set_partial(
+            2,
+            0,
+            Partial::Split {
+                diagonal: Diagonal::Slash,
+                first: Some(a),
+                second: Some(b),
+            },
+        );
+        // The same line in each color: after replacing, they're duplicates.
+        for f in [a, b] {
+            c.backstitches.push(Backstitch {
+                from: (0, 0),
+                to: (2, 0),
+                floss: f,
+            });
+        }
+        c.knots.push(Knot {
+            at: (1, 1),
+            floss: a,
+        });
+        c.replace_floss(a as usize, b as usize);
+        assert_eq!(c.cells, vec![Some(b), Some(b), None]);
+        assert_eq!(
+            c.partial(2, 0),
+            Some(&Partial::Split {
+                diagonal: Diagonal::Slash,
+                first: Some(b),
+                second: Some(b),
+            })
+        );
+        assert_eq!(c.backstitches.len(), 1);
+        assert_eq!(c.knots[0].floss, b);
+        assert_eq!(c.palette.len(), 2, "replace keeps the old entry");
+        assert!(c.usage()[a as usize].is_empty());
+    }
+
+    #[test]
+    fn merge_floss_removes_the_old_entry_and_reindexes() {
+        let mut c = Chart::new(3, 1);
+        let a = c.add_floss(floss("310", 'X'));
+        let b = c.add_floss(floss("666", 'O'));
+        let d = c.add_floss(floss("699", 'G'));
+        c.cells = vec![Some(a), Some(b), Some(d)];
+        // Merge the first into the last: the last shifts down one.
+        let new = c.merge_floss(a as usize, d as usize);
+        assert_eq!(new, 1);
+        assert_eq!(c.palette.len(), 2);
+        assert_eq!(c.cells, vec![Some(1), Some(0), Some(1)]);
+        assert_eq!(c.palette[new].code, "699");
+        // Merging into itself or out of range changes nothing.
+        assert_eq!(c.merge_floss(0, 0), 0);
+        assert_eq!(c.merge_floss(9, 0), 0);
+        assert_eq!(c.palette.len(), 2);
     }
 
     #[test]
