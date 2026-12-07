@@ -1,4 +1,8 @@
-# Abyssal Thread
+<p align="center">
+  <img src="assets/icons/abyssal-thread-icon.png" alt="Abyssal CDG Creator icon" width="256">
+</p>
+
+<h1 align="center">Abyssal Thread</h1>
 
 A free, open-source pattern design studio for crochet and other crafts.
 
