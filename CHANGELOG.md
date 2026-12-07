@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Fixed
 - **Save after Open now saves to the opened file.** Previously Save kept
   writing to `pattern.cgp` in the folder the app was started from.
