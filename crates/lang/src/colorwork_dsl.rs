@@ -4,14 +4,26 @@
 //! for the reader side). This is what lets an image-imported colorwork
 //! pattern show up as real, re-parseable text in the DSL tab.
 
-use abyssal_thread_core::ColorGrid;
+use abyssal_thread_core::{ColorGrid, WorkStyle};
 
 pub fn color_grid_to_dsl(name: Option<&str>, grid: &ColorGrid) -> String {
+    color_grid_to_dsl_styled(name, grid, WorkStyle::Rows)
+}
+
+/// `color_grid_to_dsl`, recording how the grid is worked (`C2C` after the
+/// size for corner to corner; nothing for rows, so row grids read the same
+/// as before).
+pub fn color_grid_to_dsl_styled(name: Option<&str>, grid: &ColorGrid, style: WorkStyle) -> String {
     let mut out = String::new();
     if let Some(n) = name {
         out.push_str(&format!("PATTERN: {n}\n"));
     }
-    out.push_str(&format!("COLORGRID: {}x{}\n", grid.width, grid.height));
+    out.push_str(&format!("COLORGRID: {}x{}", grid.width, grid.height));
+    if !style.file_tag().is_empty() {
+        out.push(' ');
+        out.push_str(style.file_tag());
+    }
+    out.push('\n');
     for y in 0..grid.height {
         let hex: Vec<String> = (0..grid.width)
             .map(|x| {
@@ -50,5 +62,25 @@ mod tests {
         let g = eval::eval(&pattern).expect("eval should succeed");
         assert_eq!(g.stitch_count(), 6);
         assert_eq!(g.round_count(), 2);
+        assert_eq!(pattern.work_style, WorkStyle::Rows);
+    }
+
+    #[test]
+    fn c2c_style_round_trips() {
+        let grid = ColorGrid::new(4, 3, [255, 255, 255]);
+        let dsl = color_grid_to_dsl_styled(Some("tiles"), &grid, WorkStyle::C2c);
+        assert!(dsl.contains("COLORGRID: 4x3 C2C\n"), "{dsl}");
+        let pattern = parser::parse(&dsl).expect("re-parse should succeed");
+        assert_eq!(pattern.work_style, WorkStyle::C2c);
+        assert_eq!(pattern.color_grid.expect("grid").width, 4);
+    }
+
+    #[test]
+    fn style_suffix_is_case_insensitive_and_unknown_ones_are_errors() {
+        let ok = parser::parse("COLORGRID: 1x1 c2c\nROW 1: ffffff\n").expect("parses");
+        assert_eq!(ok.work_style, WorkStyle::C2c);
+        let err = parser::parse("COLORGRID: 1x1 zigzag\nROW 1: ffffff\n").unwrap_err();
+        assert!(err.to_string().contains("zigzag"), "{err}");
+        assert_eq!(err.line(), Some(1));
     }
 }

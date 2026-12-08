@@ -14,13 +14,16 @@
 
 use abyssal_thread_core::ColorGrid;
 use abyssal_thread_imageimport::{
-    quantize, resize_exact, resize_preserving_aspect, threshold, ResizeFilter,
+    adjust, quantize_dithered, resize_exact, resize_preserving_aspect, threshold, Adjustments,
+    Dither, ResizeFilter,
 };
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use image::DynamicImage;
 
 use super::colorwork_grid::FiletColors;
-use super::crossstitch_grid::{chart_from_image, convert_settings_ui, size_ui, ConvertSettings};
+use super::crossstitch_grid::{
+    chart_from_image, convert_settings_ui, dither_ui, size_ui, ConvertSettings,
+};
 use abyssal_thread_core::Craft;
 use abyssal_thread_crossstitch::{Chart, Fabric, GridCraft};
 
@@ -34,9 +37,31 @@ enum SizeMode {
     Inches,
 }
 
+/// Pictures are scaled down to at most this many pixels on their long
+/// side when loaded: charts are at most a few hundred squares across, and
+/// a smaller working copy keeps the adjustment sliders quick.
+const MAX_WORKING_PX: u32 = 2048;
+
+/// Color counts offered side by side under "Compare color counts".
+const CROCHET_COUNTS: [usize; 6] = [3, 4, 6, 8, 12, 16];
+const CHART_COUNTS: [usize; 6] = [6, 10, 16, 24, 32, 48];
+
 pub struct ImageImportState {
     source_path: String,
+    /// The loaded picture (scaled to `MAX_WORKING_PX`).
+    original: Option<DynamicImage>,
+    /// `original` with `adjust` applied: what gets converted, and what is
+    /// handed on to the editors for re-rendering.
     source: Option<DynamicImage>,
+    adjust: Adjustments,
+    /// Shading for crochet colorwork (charts keep theirs in `convert`).
+    dither: Dither,
+    /// The last resized picture, for the color-count comparison.
+    resized: Option<image::RgbImage>,
+    /// Bumped by every `recompute`, so the comparison knows when it's stale.
+    generation: u64,
+    compare: Vec<(usize, TextureHandle)>,
+    compare_generation: Option<u64>,
     width: u32,
     height: u32,
     lock_aspect: bool,
@@ -83,7 +108,14 @@ impl Default for ImageImportState {
     fn default() -> Self {
         Self {
             source_path: String::new(),
+            original: None,
             source: None,
+            adjust: Adjustments::default(),
+            dither: Dither::None,
+            resized: None,
+            generation: 0,
+            compare: Vec::new(),
+            compare_generation: None,
             width: 60,
             height: 60,
             lock_aspect: true,
@@ -120,6 +152,15 @@ impl ImageImportState {
     fn load(&mut self, path: std::path::PathBuf) {
         match abyssal_thread_imageimport::load_image(&path) {
             Ok(img) => {
+                let img = if img.width().max(img.height()) > MAX_WORKING_PX {
+                    img.resize(
+                        MAX_WORKING_PX,
+                        MAX_WORKING_PX,
+                        image::imageops::FilterType::Triangle,
+                    )
+                } else {
+                    img
+                };
                 // Default to the source's own size (capped so a huge photo
                 // doesn't immediately produce an unreadable/enormous grid),
                 // preserving aspect - a sane starting point the user then
@@ -130,7 +171,9 @@ impl ImageImportState {
                 self.width = ((w as f32 * scale).round() as u32).max(1);
                 self.height = ((h as f32 * scale).round() as u32).max(1);
                 self.source_path = path.display().to_string();
-                self.source = Some(img);
+                self.original = Some(img);
+                self.adjust = Adjustments::default();
+                self.apply_adjustments();
                 self.status = "Loaded. Adjust width/height/colors below.".to_string();
                 self.recompute();
             }
@@ -138,7 +181,19 @@ impl ImageImportState {
         }
     }
 
+    /// Rebuilds `source` from `original` and the current adjustments.
+    fn apply_adjustments(&mut self) {
+        self.source = self.original.as_ref().map(|img| {
+            if self.adjust.is_identity() {
+                img.clone()
+            } else {
+                adjust(img, &self.adjust)
+            }
+        });
+    }
+
     fn recompute(&mut self) {
+        self.generation += 1;
         let Some(img) = &self.source else { return };
         // Knit stitches are shorter than wide, so keeping a picture's
         // shape takes proportionally more rows than a square grid would.
@@ -159,6 +214,7 @@ impl ImageImportState {
         // number always matches what was actually produced.
         self.height = resized.height();
         self.width = resized.width();
+        self.resized = Some(resized.clone());
         if let Some(grid_craft) = GridCraft::from_craft(self.craft) {
             let chart = chart_from_image(
                 &resized,
@@ -186,7 +242,7 @@ impl ImageImportState {
                 self.space_color,
             )
         } else {
-            quantize(&resized, self.colors)
+            quantize_dithered(&resized, self.colors, self.dither)
         });
         self.preview_texture = None; // rebuilt lazily in `show` (needs `ctx`)
     }
@@ -232,19 +288,42 @@ impl ImageImportState {
             return;
         }
         let Some(grid) = &self.grid else { return };
-        let mut pixels = Vec::with_capacity(grid.width * grid.height);
-        for y in 0..grid.height {
-            for x in 0..grid.width {
-                let [r, g, b] = grid.get(x, y);
-                pixels.push(Color32::from_rgb(r, g, b));
-            }
+        self.preview_texture = Some(grid_texture(ctx, "colorwork_preview", grid));
+    }
+
+    /// Converts the current picture at each of a few color counts, for
+    /// picking one by eye. Only redone after `recompute`.
+    fn ensure_comparison(&mut self, ctx: &egui::Context) {
+        if self.compare_generation == Some(self.generation) {
+            return;
         }
-        let color_image = ColorImage {
-            size: [grid.width, grid.height],
-            pixels,
+        self.compare_generation = Some(self.generation);
+        self.compare.clear();
+        let Some(resized) = &self.resized else { return };
+        let grid_craft = GridCraft::from_craft(self.craft);
+        let (counts, max) = match grid_craft {
+            Some(g) => (&CHART_COUNTS, g.max_colors()),
+            None => (&CROCHET_COUNTS, 16),
         };
-        let texture = ctx.load_texture("colorwork_preview", color_image, TextureOptions::NEAREST);
-        self.preview_texture = Some(texture);
+        for &n in counts.iter().filter(|&&n| n <= max) {
+            let grid = match grid_craft {
+                Some(g) => chart_from_image(
+                    resized,
+                    n,
+                    Fabric {
+                        count: self.fabric_count,
+                        count_y: self.fabric_count_y,
+                        ..Fabric::default()
+                    },
+                    self.convert,
+                    g,
+                )
+                .to_color_grid(),
+                None => quantize_dithered(resized, n, self.dither),
+            };
+            let texture = grid_texture(ctx, &format!("colorwork_compare_{n}"), &grid);
+            self.compare.push((n, texture));
+        }
     }
 
     fn export_svg(&mut self) {
@@ -272,6 +351,89 @@ impl ImageImportState {
     }
 }
 
+fn grid_texture(ctx: &egui::Context, name: &str, grid: &ColorGrid) -> TextureHandle {
+    let mut pixels = Vec::with_capacity(grid.width * grid.height);
+    for y in 0..grid.height {
+        for x in 0..grid.width {
+            let [r, g, b] = grid.get(x, y);
+            pixels.push(Color32::from_rgb(r, g, b));
+        }
+    }
+    let color_image = ColorImage {
+        size: [grid.width, grid.height],
+        pixels,
+    };
+    ctx.load_texture(name, color_image, TextureOptions::NEAREST)
+}
+
+/// Crop and color sliders for the loaded picture. Returns whether any
+/// changed.
+fn adjust_ui(ui: &mut egui::Ui, adj: &mut Adjustments) -> bool {
+    let mut changed = false;
+    egui::CollapsingHeader::new("Adjust picture")
+        .id_salt("image_import_adjust")
+        .show(ui, |ui| {
+            egui::Grid::new("image_import_adjust_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (label, v, tip) in [
+                        (
+                            "Brightness",
+                            &mut adj.brightness,
+                            "Lighten or darken the whole picture.",
+                        ),
+                        (
+                            "Contrast",
+                            &mut adj.contrast,
+                            "More contrast separates similar colors; less softens harsh shadows.",
+                        ),
+                        (
+                            "Saturation",
+                            &mut adj.saturation,
+                            "More makes colors bolder; all the way down makes the picture grey.",
+                        ),
+                    ] {
+                        ui.label(label);
+                        changed |= ui
+                            .add(egui::Slider::new(v, -100..=100))
+                            .on_hover_text(tip)
+                            .changed();
+                        ui.end_row();
+                    }
+                    let c = &mut adj.crop;
+                    for (label, v) in [
+                        ("Trim left", &mut c.left),
+                        ("Trim right", &mut c.right),
+                        ("Trim top", &mut c.top),
+                        ("Trim bottom", &mut c.bottom),
+                    ] {
+                        ui.label(label);
+                        let mut pct = *v * 100.0;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut pct, 0.0..=45.0)
+                                    .suffix("%")
+                                    .fixed_decimals(0),
+                            )
+                            .changed()
+                        {
+                            *v = pct / 100.0;
+                            changed = true;
+                        }
+                        ui.end_row();
+                    }
+                });
+            if ui
+                .add_enabled(!adj.is_identity(), egui::Button::new("Reset"))
+                .clicked()
+            {
+                *adj = Adjustments::default();
+                changed = true;
+            }
+        });
+    changed
+}
+
 /// Bundles everything needed to seed the Grid tab's colorwork editor with
 /// a *resizable* pattern - not just the already-quantized `ColorGrid`, but
 /// the original source image and the color count/filter used, so resizing
@@ -286,6 +448,8 @@ pub struct GridImportPayload {
     pub filet: Option<FiletColors>,
     pub fill_threshold: u8,
     pub invert_threshold: bool,
+    /// Shading for re-rendering a crochet grid from `source`.
+    pub dither: Dither,
     /// `Some` for a cross-stitch import - the floss-matched chart and the
     /// settings that produced it (kept for re-rendering from source).
     pub chart: Option<(Chart, ConvertSettings)>,
@@ -336,6 +500,11 @@ pub fn show(
             "Choose a picture to convert it into a colorwork chart."
         });
         return None;
+    }
+
+    if adjust_ui(ui, &mut state.adjust) {
+        state.apply_adjustments();
+        state.recompute();
     }
 
     ui.separator();
@@ -497,6 +666,9 @@ pub fn show(
                 .add(egui::Slider::new(&mut state.colors, 1..=max))
                 .changed();
         });
+        if !is_chart {
+            changed |= dither_ui(ui, &mut state.dither);
+        }
         if is_chart {
             changed |= convert_settings_ui(
                 ui,
@@ -565,6 +737,39 @@ pub fn show(
         // `egui::Image::new(...)`-builder form egui 0.27 wants.
         ui.image((texture.id(), src_size * scale));
     }
+    if !state.filet_mode {
+        egui::CollapsingHeader::new("Compare color counts")
+            .id_salt("image_import_compare")
+            .show(ui, |ui| {
+                state.ensure_comparison(ui.ctx());
+                ui.small("Click one to use that many colors.");
+                let mut pick = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (n, tex) in &state.compare {
+                        let size = tex.size_vec2();
+                        let scale = 120.0 / size.x.max(size.y).max(1.0);
+                        ui.vertical(|ui| {
+                            let selected = *n == state.colors;
+                            if ui
+                                .add(
+                                    egui::ImageButton::new((tex.id(), size * scale))
+                                        .selected(selected),
+                                )
+                                .on_hover_text(format!("Use {n} colors"))
+                                .clicked()
+                            {
+                                pick = Some(*n);
+                            }
+                            ui.label(format!("{n} colors"));
+                        });
+                    }
+                });
+                if let Some(n) = pick {
+                    state.colors = n;
+                    state.recompute();
+                }
+            });
+    }
 
     ui.separator();
     ui.horizontal(|ui| {
@@ -608,6 +813,7 @@ pub fn show(
                     filet: state.filet_colors(),
                     fill_threshold: state.fill_threshold,
                     invert_threshold: state.invert_threshold,
+                    dither: state.dither,
                     chart: state.chart.clone().map(|c| (c, state.convert)),
                 });
             }
@@ -618,4 +824,78 @@ pub fn show(
     }
 
     send_to_grid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A left-to-right grey ramp, loaded as if from a file.
+    fn loaded(craft: Craft) -> ImageImportState {
+        let img = image::RgbImage::from_fn(80, 40, |x, _| {
+            let v = (x * 255 / 79) as u8;
+            image::Rgb([v, v / 2, 255 - v])
+        });
+        let mut s = ImageImportState {
+            craft,
+            width: 40,
+            ..Default::default()
+        };
+        s.original = Some(DynamicImage::ImageRgb8(img));
+        s.apply_adjustments();
+        s.recompute();
+        s
+    }
+
+    #[test]
+    fn cropping_changes_the_converted_shape() {
+        let mut s = loaded(Craft::Crochet);
+        assert_eq!((s.width, s.height), (40, 20));
+        s.adjust.crop.left = 0.25;
+        s.adjust.crop.right = 0.25;
+        s.apply_adjustments();
+        s.recompute();
+        // Half the width left, same height: twice as tall for its width.
+        assert_eq!((s.width, s.height), (40, 40));
+        assert_eq!(s.source.as_ref().map(|i| i.width()), Some(40));
+    }
+
+    #[test]
+    fn dithering_reaches_the_crochet_grid() {
+        let mut s = loaded(Craft::Crochet);
+        s.colors = 2;
+        s.recompute();
+        let changes = |s: &ImageImportState| {
+            let g = s.grid.as_ref().expect("grid");
+            (1..g.width)
+                .filter(|&x| g.get(x, 10) != g.get(x - 1, 10))
+                .count()
+        };
+        let flat = changes(&s);
+        s.dither = Dither::FloydSteinberg;
+        s.recompute();
+        assert!(changes(&s) > flat);
+    }
+
+    #[test]
+    fn comparison_offers_counts_within_the_craft_limit() {
+        let ctx = egui::Context::default();
+        let mut s = loaded(Craft::Crochet);
+        s.ensure_comparison(&ctx);
+        let counts: Vec<usize> = s.compare.iter().map(|(n, _)| *n).collect();
+        assert_eq!(counts, CROCHET_COUNTS.to_vec());
+        // Cached until the next recompute.
+        let gen = s.compare_generation;
+        s.ensure_comparison(&ctx);
+        assert_eq!(s.compare_generation, gen);
+        s.recompute();
+        s.ensure_comparison(&ctx);
+        assert_ne!(s.compare_generation, gen);
+
+        let mut s = loaded(Craft::CrossStitch);
+        s.ensure_comparison(&ctx);
+        let max = GridCraft::CrossStitch.max_colors();
+        assert!(!s.compare.is_empty());
+        assert!(s.compare.iter().all(|(n, _)| *n <= max));
+    }
 }

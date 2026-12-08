@@ -35,6 +35,24 @@ worth poking at, roughly in order of "most likely to have rough edges":
   - **Knitting specifically:** set your real gauge and check the
     finished size and the chart's proportions; flip between flat and in
     the round and check the row directions.
+- **Picture import (new):** load a photo, open *Adjust picture* and try
+  brightness/contrast/saturation and trimming. Try *Shading: Dithered*
+  and *Pattern* on a photo with skin or sky. Open *Compare color counts*
+  and click a thumbnail. Send it to the editor and resize there - do the
+  adjustments and shading carry over?
+- **Shapes and text (new):** in the chart editor and the crochet grid,
+  try Line (L), Rectangle (R) and Ellipse (O), with and without Shift,
+  Filled, and mirroring; drag off the edge of the chart and let go. Then
+  *Text...* (T): try small (5-8 squares) and big lettering, bold and
+  italic, two lines. Is small text readable? Does one Undo remove a
+  whole shape?
+- **C2C and written color counts (new):** in a crochet colorwork grid,
+  switch *Worked as* to Corner to corner (C2C). Point at squares: does
+  the outlined diagonal and "C2C row N, tile k" match how you'd work it?
+  Open *Written instructions* and check a few rows against the chart,
+  from both starting corners, on a wide and a tall grid. Save, reopen:
+  still C2C? For Rows, try bottom/top, right/left and flat/in the round.
+  Print the PDF: are the instructions at the end, and do long rows wrap?
 - **Build your own crochet pattern in the Grid tab** - shaped (type a stitch
   sequence) and colorwork (paint a grid) both. Does the 3D preview match
   what you'd actually expect the finished piece to look like?

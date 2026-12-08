@@ -97,7 +97,12 @@ impl Parser {
                     pattern.definitions.push((name, body));
                     self.advance();
                 }
-                Token::ColorGridHeader { width, height } => {
+                Token::ColorGridHeader {
+                    width,
+                    height,
+                    style,
+                } => {
+                    pattern.work_style = style;
                     self.advance();
                     let mut grid = ColorGrid::new(width as usize, height as usize, [255, 255, 255]);
                     loop {

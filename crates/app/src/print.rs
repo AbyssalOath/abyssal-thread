@@ -269,7 +269,7 @@ pub fn generate_pattern_pdf(
             .with_mode(printpdf::path::PaintMode::Fill);
         layer.add_rect(rect);
         layer.set_fill_color(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None)));
-        let symbol = (b'A' + (i % 26) as u8) as char;
+        let symbol = abyssal_thread_export::color_label(i);
         let name = abyssal_thread_export::nearest_color_name(*c);
         layer.use_text(
             format!(

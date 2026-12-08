@@ -49,4 +49,6 @@ pub struct Pattern {
     /// with `rounds` in practice - a pattern is either shaped-DSL rounds or
     /// an image-derived color grid, not both (see eval::eval).
     pub color_grid: Option<abyssal_thread_core::ColorGrid>,
+    /// How `color_grid` is worked (rows or corner to corner).
+    pub work_style: abyssal_thread_core::WorkStyle,
 }

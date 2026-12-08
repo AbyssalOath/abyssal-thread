@@ -310,6 +310,18 @@ color (shown in both the SVG chart and the 3D viewport), text legend
 export with hex codes and nearest-match color names (e.g. "Brick",
 "Dusty Rose" - curated palette, not authoritative naming).
 
+**Working - C2C and written color counts:** `core::WorkStyle` (Rows /
+C2c) is saved as an optional suffix on the header (`COLORGRID: 30x20
+C2C`; no suffix = rows, so older row grids read unchanged) and carried
+in `ast::Pattern::work_style` and `ColorworkGridState::style`.
+`export/src/written.rs` generates the text: `write_row_counts` (row 1
+bottom/top, right/left, flat or in the round) and `write_c2c` (diagonal
+rows from a bottom corner, shaping summary, odd rows read up and even
+rows down), both wrapped to fit a PDF line and lettering colors with
+`color_label` (A..Z, AA..), which the legend text and PDF key share.
+The 3D view still models one single crochet per cell, so for C2C (as
+for filet) treat it as a rough preview.
+
 **Working - image import:** load a photo, resize to an exact target
 stitch grid (independent width/height, no forced aspect ratio unless
 explicitly locked), k-means color quantization with deterministic

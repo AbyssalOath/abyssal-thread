@@ -49,3 +49,33 @@ impl ColorGrid {
         seen
     }
 }
+
+/// How a crochet colorwork grid is worked: in rows (graphgan / tapestry,
+/// one cell = one stitch) or corner to corner (C2C, one cell = one tile of
+/// three double crochets, worked in diagonal rows). Saved in the pattern
+/// file as a suffix on the `COLORGRID:` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WorkStyle {
+    #[default]
+    Rows,
+    C2c,
+}
+
+impl WorkStyle {
+    /// The `COLORGRID:` suffix for this style (empty for plain rows).
+    pub fn file_tag(self) -> &'static str {
+        match self {
+            WorkStyle::Rows => "",
+            WorkStyle::C2c => "C2C",
+        }
+    }
+
+    /// Reads a `COLORGRID:` suffix, case-insensitively.
+    pub fn from_file_tag(tag: &str) -> Option<Self> {
+        match tag.trim().to_ascii_uppercase().as_str() {
+            "" | "ROWS" => Some(WorkStyle::Rows),
+            "C2C" => Some(WorkStyle::C2c),
+            _ => None,
+        }
+    }
+}

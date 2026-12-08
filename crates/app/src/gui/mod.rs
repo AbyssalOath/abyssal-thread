@@ -23,6 +23,7 @@ pub mod new_pattern;
 pub mod recent_colors;
 pub mod settings;
 pub mod text_import;
+pub mod text_stamp;
 pub mod theme;
 pub mod viewport;
 
@@ -560,14 +561,16 @@ impl GoblinApp {
                             match &mut self.colorwork {
                                 Some(existing) => {
                                     existing.grid = color_grid.clone();
+                                    existing.style = pattern.work_style;
                                     existing.sync_pending_from_grid();
                                     existing.mark_texture_dirty();
                                 }
                                 None => {
-                                    self.colorwork =
-                                        Some(colorwork_grid::ColorworkGridState::from_grid(
-                                            color_grid.clone(),
-                                        ));
+                                    let mut state = colorwork_grid::ColorworkGridState::from_grid(
+                                        color_grid.clone(),
+                                    );
+                                    state.style = pattern.work_style;
+                                    self.colorwork = Some(state);
                                 }
                             }
                         } else {
@@ -776,7 +779,11 @@ impl GoblinApp {
     fn sync_dsl_from_colorwork(&mut self) {
         let Some(state) = &self.colorwork else { return };
         let old = self.dsl_source.clone();
-        let new = abyssal_thread_lang::color_grid_to_dsl(self.pattern_name.as_deref(), &state.grid);
+        let new = abyssal_thread_lang::color_grid_to_dsl_styled(
+            self.pattern_name.as_deref(),
+            &state.grid,
+            state.style,
+        );
         if new != old {
             self.push_history(old);
         }
@@ -807,17 +814,19 @@ impl GoblinApp {
             self.view_mode = ViewMode::Grid;
             return;
         }
+        // A picture sent to a C2C chart stays C2C (filet has its own mesh).
+        let style = match (&self.colorwork, payload.filet) {
+            (Some(current), None) => current.style,
+            _ => abyssal_thread_core::WorkStyle::Rows,
+        };
         self.push_history(self.dsl_source.clone());
-        self.dsl_source =
-            abyssal_thread_lang::color_grid_to_dsl(self.pattern_name.as_deref(), &payload.grid);
+        self.dsl_source = abyssal_thread_lang::color_grid_to_dsl_styled(
+            self.pattern_name.as_deref(),
+            &payload.grid,
+            style,
+        );
         self.colorwork = Some(colorwork_grid::ColorworkGridState::from_image_import(
-            payload.grid,
-            payload.source,
-            payload.colors,
-            payload.filter,
-            payload.filet,
-            payload.fill_threshold,
-            payload.invert_threshold,
+            payload,
         ));
         self.recompile_from_dsl();
         self.view_mode = ViewMode::Grid;
@@ -1497,7 +1506,11 @@ impl GoblinApp {
                 colors.block,
                 locale::terms(),
             ),
-            None => abyssal_thread_export::export_color_grid_legend(&state.grid),
+            None => format!(
+                "{}\n\n{}",
+                abyssal_thread_export::export_color_grid_legend(&state.grid),
+                state.written_instructions().unwrap_or_default()
+            ),
         };
         match std::fs::write(&self.export_legend_path, text) {
             Ok(()) => self.status = format!("wrote legend to {}", self.export_legend_path),
@@ -1505,17 +1518,19 @@ impl GoblinApp {
         }
     }
 
-    /// The written-instructions text to embed in a filet chart's PDF, or
-    /// `None` for a non-filet colorwork pattern (which gets the existing
-    /// color-legend-only PDF).
-    fn filet_pdf_instructions(&self) -> Option<String> {
+    /// The written-instructions text to embed in a crochet colorwork
+    /// chart's PDF: block/space rows for filet, otherwise color counts per
+    /// row or per C2C diagonal.
+    fn colorwork_pdf_instructions(&self) -> Option<String> {
         let state = self.colorwork.as_ref()?;
-        let colors = state.filet?;
-        Some(abyssal_thread_export::write_filet_instructions_in(
-            &state.grid,
-            colors.block,
-            locale::terms(),
-        ))
+        match state.filet {
+            Some(colors) => Some(abyssal_thread_export::write_filet_instructions_in(
+                &state.grid,
+                colors.block,
+                locale::terms(),
+            )),
+            None => state.written_instructions(),
+        }
     }
 
     /// Colorwork-only, same reasoning as `export_legend`: writes the
@@ -1526,7 +1541,7 @@ impl GoblinApp {
             .pattern_name
             .clone()
             .unwrap_or_else(|| "pattern".to_string());
-        let instructions = self.filet_pdf_instructions();
+        let instructions = self.colorwork_pdf_instructions();
         let result = if let Some(state) = &self.xstitch {
             crate::print_crossstitch::generate_cross_stitch_pdf(
                 &state.chart,
@@ -1576,7 +1591,7 @@ impl GoblinApp {
             .pattern_name
             .clone()
             .unwrap_or_else(|| "pattern".to_string());
-        let instructions = self.filet_pdf_instructions();
+        let instructions = self.colorwork_pdf_instructions();
         let result = if let Some(state) = &self.xstitch {
             crate::print_crossstitch::print_cross_stitch_via_system_default(
                 &state.chart,

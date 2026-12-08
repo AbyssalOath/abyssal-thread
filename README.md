@@ -28,8 +28,9 @@ the pattern, so opening a file always puts you back in the right craft.
 - **Two ways to build a pattern:** a compact text DSL for shaped/tapered
   pieces (amigurumi, hats, motifs - `8sc`, `(3sc, inc) * 4`, custom
   stitches), or a point-and-click paint grid for flat colorwork
-  (graphgan/tapestry-crochet charts, and filet crochet) - hand-painted,
-  imported from a photo, or generated from typed text.
+  (graphgan/tapestry-crochet charts, corner-to-corner (C2C), and filet
+  crochet) - hand-painted, imported from a photo, or generated from typed
+  text - with written color counts for every row or C2C diagonal.
 - **3D preview** of the actual stitch structure, laid out automatically
   from the pattern (with an optional physics-relaxation pass for
   asymmetric shapes), so you can see what you're making before you make it.
@@ -83,7 +84,7 @@ manufacturer's color numbers.
   see how many pages the chart will take, then print or save the PDF.
 - **Remembers your setup:** window size, print settings, crochet gauge and
   recent files carry over between launches.
-- **Editing tools:** select, copy, cut, paste, flip and rotate parts of a
+- **Editing tools:** line, rectangle, ellipse and text tools; select, copy, cut, paste, flip and rotate parts of a
   chart or crochet grid (also in the Edit menu); an eyedropper (Alt+click); replace or merge colors; mirror
   drawing; Ctrl+scroll to zoom and middle-drag or Space+drag to pan.
 - **Stitching mode:** mark squares done as you stitch (the Mark done

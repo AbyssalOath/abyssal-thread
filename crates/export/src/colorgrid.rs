@@ -50,15 +50,20 @@ pub fn export_color_chart_svg(grid: &ColorGrid) -> String {
 /// "as worked" order the way the DSL chart's legend would.
 pub fn export_color_grid_legend(grid: &ColorGrid) -> String {
     let palette = grid.palette();
-    let symbol_for = |c: [u8; 3]| -> char {
+    let labels: Vec<String> = (0..palette.len())
+        .map(crate::written::color_label)
+        .collect();
+    // Past 26 colors labels take two letters, so rows get separators.
+    let sep = if palette.len() > 26 { " " } else { "" };
+    let symbol_for = |c: [u8; 3]| -> &str {
         let idx = palette.iter().position(|&p| p == c).unwrap_or(0);
-        (b'A' + (idx % 26) as u8) as char
+        &labels[idx]
     };
 
     let mut out = String::new();
     out.push_str("Legend:\n");
     for (i, c) in palette.iter().enumerate() {
-        let symbol = (b'A' + (i % 26) as u8) as char;
+        let symbol = &labels[i];
         let name = crate::color_names::nearest_color_name(*c);
         out.push_str(&format!(
             "  {symbol} = #{:02x}{:02x}{:02x}  (~ {name})\n",
@@ -71,9 +76,10 @@ pub fn export_color_grid_legend(grid: &ColorGrid) -> String {
     ));
 
     for y in 0..grid.height {
-        let row: String = (0..grid.width)
+        let row = (0..grid.width)
             .map(|x| symbol_for(grid.get(x, y)))
-            .collect();
+            .collect::<Vec<_>>()
+            .join(sep);
         out.push_str(&format!("Row {}: {row}\n", y + 1));
     }
     out

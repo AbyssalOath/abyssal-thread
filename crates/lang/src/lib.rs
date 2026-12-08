@@ -7,7 +7,7 @@ pub mod parser;
 pub mod raw_def;
 
 pub use ast::Pattern;
-pub use colorwork_dsl::color_grid_to_dsl;
+pub use colorwork_dsl::{color_grid_to_dsl, color_grid_to_dsl_styled};
 pub use error::ParseError;
 pub use raw_def::{RawAttachRef, RawOp};
 

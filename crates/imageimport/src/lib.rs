@@ -84,6 +84,26 @@ pub fn resize_preserving_aspect(
 /// Centroids are seeded from evenly spaced pixels (not random), so the same
 /// input always reproduces the same palette.
 pub fn quantize(img: &RgbImage, k: usize) -> ColorGrid {
+    quantize_dithered(img, k, Dither::None)
+}
+
+/// How colors in between the palette's are drawn after quantizing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Dither {
+    /// Every pixel takes its nearest palette color (flat areas).
+    #[default]
+    None,
+    /// Error diffusion: in-between shades become a fine mix of the two
+    /// nearest colors. Best for photos, gradients and skin tones.
+    FloydSteinberg,
+    /// A regular 4x4 pattern of the nearest colors - tidier to stitch than
+    /// error diffusion.
+    Ordered,
+}
+
+/// `quantize`, then redraws the picture with `dither` using the palette
+/// k-means found.
+pub fn quantize_dithered(img: &RgbImage, k: usize, dither: Dither) -> ColorGrid {
     let (width, height) = (img.width() as usize, img.height() as usize);
     let pixels: Vec<[f32; 3]> = img
         .pixels()
@@ -133,13 +153,15 @@ pub fn quantize(img: &RgbImage, k: usize) -> ColorGrid {
         }
     }
 
-    let cells = assignments
+    let palette: Vec<[u8; 3]> = centroids
         .iter()
-        .map(|&a| {
-            let c = centroids[a];
-            [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8]
-        })
+        .map(|c| [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8])
         .collect();
+    let cells = match dither {
+        Dither::None => assignments.iter().map(|&a| palette[a]).collect(),
+        Dither::FloydSteinberg => floyd_steinberg(&pixels, width, height, &palette),
+        Dither::Ordered => ordered(&pixels, width, &palette),
+    };
 
     ColorGrid {
         width,
@@ -183,6 +205,166 @@ pub fn threshold(
         height,
         cells,
     }
+}
+
+fn nearest(p: [f32; 3], palette: &[[u8; 3]]) -> [u8; 3] {
+    let to_f = |c: [u8; 3]| [c[0] as f32, c[1] as f32, c[2] as f32];
+    palette
+        .iter()
+        .copied()
+        .min_by(|a, b| dist2(p, to_f(*a)).total_cmp(&dist2(p, to_f(*b))))
+        .unwrap_or([0, 0, 0])
+}
+
+/// Serpentine Floyd-Steinberg error diffusion onto `palette`.
+fn floyd_steinberg(
+    pixels: &[[f32; 3]],
+    width: usize,
+    height: usize,
+    palette: &[[u8; 3]],
+) -> Vec<[u8; 3]> {
+    let mut buf = pixels.to_vec();
+    let mut out = vec![[0u8; 3]; pixels.len()];
+    for y in 0..height {
+        let rtl = y % 2 == 1;
+        for i in 0..width {
+            let x = if rtl { width - 1 - i } else { i };
+            let idx = y * width + x;
+            let old = buf[idx].map(|v| v.clamp(0.0, 255.0));
+            let new = nearest(old, palette);
+            out[idx] = new;
+            let err = [
+                old[0] - new[0] as f32,
+                old[1] - new[1] as f32,
+                old[2] - new[2] as f32,
+            ];
+            let fwd: isize = if rtl { -1 } else { 1 };
+            let mut spread = |dx: isize, dy: usize, w: f32| {
+                let nx = x as isize + dx;
+                let ny = y + dy;
+                if nx >= 0 && (nx as usize) < width && ny < height {
+                    let t = &mut buf[ny * width + nx as usize];
+                    for c in 0..3 {
+                        t[c] += err[c] * w;
+                    }
+                }
+            };
+            spread(fwd, 0, 7.0 / 16.0);
+            spread(-fwd, 1, 3.0 / 16.0);
+            spread(0, 1, 5.0 / 16.0);
+            spread(fwd, 1, 1.0 / 16.0);
+        }
+    }
+    out
+}
+
+/// 4x4 Bayer ordered dithering onto `palette`, nudging each pixel by up
+/// to half the typical gap between palette colors.
+fn ordered(pixels: &[[f32; 3]], width: usize, palette: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    const BAYER: [[f32; 4]; 4] = [
+        [0.0, 8.0, 2.0, 10.0],
+        [12.0, 4.0, 14.0, 6.0],
+        [3.0, 11.0, 1.0, 9.0],
+        [15.0, 7.0, 13.0, 5.0],
+    ];
+    let to_f = |c: [u8; 3]| [c[0] as f32, c[1] as f32, c[2] as f32];
+    // Typical distance from a palette color to its nearest neighbor.
+    let mut gaps: Vec<f32> = palette
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &a)| {
+            palette
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, &b)| dist2(to_f(a), to_f(b)).sqrt())
+                .min_by(f32::total_cmp)
+        })
+        .collect();
+    gaps.sort_by(f32::total_cmp);
+    let gap = gaps
+        .get(gaps.len() / 2)
+        .copied()
+        .unwrap_or(64.0)
+        .clamp(16.0, 128.0);
+    pixels
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (x, y) = (i % width, i / width);
+            let offset = (BAYER[y % 4][x % 4] + 0.5) / 16.0 - 0.5;
+            let nudged = p.map(|v| v + offset * gap);
+            nearest(nudged, palette)
+        })
+        .collect()
+}
+
+/// Part of the picture to trim away before converting, as fractions of
+/// its width/height from each edge.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// Picture adjustments applied before resizing: a crop, then brightness,
+/// contrast and saturation, each from -100 to 100 (0 = unchanged).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Adjustments {
+    pub crop: Crop,
+    pub brightness: i32,
+    pub contrast: i32,
+    pub saturation: i32,
+}
+
+impl Adjustments {
+    pub fn is_identity(&self) -> bool {
+        *self == Adjustments::default()
+    }
+}
+
+/// `img` with `adj` applied. Keeps transparency.
+pub fn adjust(img: &DynamicImage, adj: &Adjustments) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let c = adj.crop;
+    let frac = |f: f32| f.clamp(0.0, 0.49);
+    let x0 = (frac(c.left) * w as f32).round() as u32;
+    let y0 = (frac(c.top) * h as f32).round() as u32;
+    let x1 = w.saturating_sub((frac(c.right) * w as f32).round() as u32);
+    let y1 = h.saturating_sub((frac(c.bottom) * h as f32).round() as u32);
+    let cropped = if (x0, y0, x1, y1) == (0, 0, w, h) {
+        img.clone()
+    } else {
+        img.crop_imm(
+            x0,
+            y0,
+            x1.saturating_sub(x0).max(1),
+            y1.saturating_sub(y0).max(1),
+        )
+    };
+    if adj.brightness == 0 && adj.contrast == 0 && adj.saturation == 0 {
+        return cropped;
+    }
+    let brightness = adj.brightness.clamp(-100, 100) as f32 * 2.55;
+    // The usual contrast curve, on a -255..255 scale.
+    let c = adj.contrast.clamp(-100, 100) as f32 * 2.55;
+    let contrast = (259.0 * (c + 255.0)) / (255.0 * (259.0 - c));
+    let saturation = 1.0 + adj.saturation.clamp(-100, 100) as f32 / 100.0;
+    let mut rgba = cropped.to_rgba8();
+    for p in rgba.pixels_mut() {
+        let mut v = [p[0] as f32, p[1] as f32, p[2] as f32];
+        let luma = 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2];
+        for ch in &mut v {
+            *ch = luma + (*ch - luma) * saturation;
+            *ch = (*ch - 128.0) * contrast + 128.0 + brightness;
+        }
+        p[0] = v[0].clamp(0.0, 255.0).round() as u8;
+        p[1] = v[1].clamp(0.0, 255.0).round() as u8;
+        p[2] = v[2].clamp(0.0, 255.0).round() as u8;
+    }
+    DynamicImage::ImageRgba8(rgba)
 }
 
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -329,5 +511,100 @@ mod tests {
             "expected a reddish color in palette, got {:?}",
             grid.palette()
         );
+    }
+
+    fn gradient(w: u32) -> RgbImage {
+        RgbImage::from_fn(w, 8, |x, _| {
+            let v = (x * 255 / (w - 1)) as u8;
+            image::Rgb([v, v, v])
+        })
+    }
+
+    #[test]
+    fn dithering_keeps_the_palette_and_mixes_in_between_shades() {
+        let img = gradient(64);
+        let flat = quantize_dithered(&img, 2, Dither::None);
+        for dither in [Dither::FloydSteinberg, Dither::Ordered] {
+            let d = quantize_dithered(&img, 2, dither);
+            let mut pal = d.palette();
+            pal.sort();
+            let mut flat_pal = flat.palette();
+            flat_pal.sort();
+            assert_eq!(pal, flat_pal, "{dither:?} uses only the k-means colors");
+            // Flat: one switch from dark to light per row. Dithered: the
+            // middle of the gradient alternates.
+            let switches = |g: &ColorGrid| {
+                (1..g.width)
+                    .filter(|&x| g.get(x, 4) != g.get(x - 1, 4))
+                    .count()
+            };
+            assert_eq!(switches(&flat), 1);
+            assert!(switches(&d) > 4, "{dither:?}");
+        }
+    }
+
+    #[test]
+    fn dithered_average_tracks_the_original_brightness() {
+        // A flat mid-grey between black and white dithers to roughly half
+        // light cells.
+        let mut img = RgbImage::from_pixel(32, 32, image::Rgb([128, 128, 128]));
+        img.put_pixel(0, 0, image::Rgb([0, 0, 0]));
+        img.put_pixel(1, 0, image::Rgb([255, 255, 255]));
+        let g = quantize_dithered(&img, 3, Dither::FloydSteinberg);
+        let mean: f32 = g.cells.iter().map(|c| c[0] as f32).sum::<f32>() / g.cells.len() as f32;
+        assert!((mean - 128.0).abs() < 12.0, "mean {mean}");
+    }
+
+    #[test]
+    fn identity_adjustments_change_nothing() {
+        let img = DynamicImage::ImageRgb8(gradient(10));
+        assert!(Adjustments::default().is_identity());
+        let out = adjust(&img, &Adjustments::default());
+        assert_eq!(out.to_rgb8(), img.to_rgb8());
+    }
+
+    #[test]
+    fn crop_trims_each_edge() {
+        let img = solid_image(100, 50, [10, 20, 30]);
+        let adj = Adjustments {
+            crop: Crop {
+                left: 0.1,
+                top: 0.2,
+                right: 0.3,
+                bottom: 0.0,
+            },
+            ..Default::default()
+        };
+        let out = adjust(&img, &adj);
+        assert_eq!((out.width(), out.height()), (60, 40));
+    }
+
+    #[test]
+    fn brightness_contrast_and_saturation_move_colors_the_right_way() {
+        let px = |adj: Adjustments| {
+            let img = solid_image(1, 1, [150, 100, 100]);
+            adjust(&img, &adj).to_rgb8().get_pixel(0, 0).0
+        };
+        let base = [150u8, 100, 100];
+        let brighter = px(Adjustments {
+            brightness: 20,
+            ..Default::default()
+        });
+        assert!(brighter.iter().zip(base).all(|(a, b)| *a > b));
+        let more_contrast = px(Adjustments {
+            contrast: 50,
+            ..Default::default()
+        });
+        assert!(more_contrast[0] > 150 && more_contrast[1] < 100);
+        let grey = px(Adjustments {
+            saturation: -100,
+            ..Default::default()
+        });
+        assert!(grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");
+        let vivid = px(Adjustments {
+            saturation: 50,
+            ..Default::default()
+        });
+        assert!(vivid[0] - vivid[1] > 50);
     }
 }

@@ -18,9 +18,9 @@ use abyssal_thread_crossstitch::export::{
 use abyssal_thread_crossstitch::threads::find_thread;
 use abyssal_thread_crossstitch::{
     Backstitch, BlendThread, Catalog, Chart, Clip, Corner, Diagonal, Fabric, Floss, GridCraft,
-    Knot, Partial, Progress, Region,
+    Knot, Partial, Progress, Region, Shape,
 };
-use abyssal_thread_imageimport::{quantize, resize_exact, ResizeFilter};
+use abyssal_thread_imageimport::{quantize_dithered, resize_exact, Dither, ResizeFilter};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use image::DynamicImage;
 use std::sync::Mutex;
@@ -52,6 +52,8 @@ enum Tool {
     Select,
     /// Stitching mode: click/drag squares to mark them finished.
     Mark,
+    /// Drag out a line, rectangle or ellipse of full stitches.
+    Shape(Shape),
 }
 
 /// The chart clipboard, shared by every chart editor (so a piece copied
@@ -231,6 +233,8 @@ pub struct ConvertSettings {
     /// Patches smaller than this many squares are merged into their
     /// surroundings (`Chart::remove_confetti`); 1 = off.
     pub min_speck: usize,
+    /// How in-between shades are drawn (see `Dither`).
+    pub dither: Dither,
 }
 
 impl ConvertSettings {
@@ -242,6 +246,7 @@ impl ConvertSettings {
             // photo imports - without eating deliberate 2-cell details.
             // Pixel art is usually hand-placed, so leave it alone.
             min_speck: if craft == GridCraft::PixelArt { 1 } else { 2 },
+            dither: Dither::None,
         }
     }
 }
@@ -262,7 +267,7 @@ pub fn chart_from_image(
     settings: ConvertSettings,
     craft: GridCraft,
 ) -> Chart {
-    let grid = quantize(img, colors.clamp(1, craft.max_colors()));
+    let grid = quantize_dithered(img, colors.clamp(1, craft.max_colors()), settings.dither);
     let mut chart =
         Chart::from_color_grid(&grid, fabric, settings.skip_background, settings.catalog);
     chart.craft = craft;
@@ -300,6 +305,34 @@ pub fn convert_settings_ui(
             .on_hover_text(format!("Lone {cells} of an in-between color (\"confetti\") are merged into whatever surrounds them. 1 = keep everything; 2 = remove single {cells}."))
             .changed();
         ui.label(cells);
+    });
+    if dither_ui(ui, &mut s.dither) {
+        changed = true;
+        // Speck removal would wipe the dither pattern straight back out.
+        if s.dither != Dither::None {
+            s.min_speck = 1;
+        }
+    }
+    changed
+}
+
+/// Dithering choice for picture conversion. Returns whether it changed.
+pub fn dither_ui(ui: &mut egui::Ui, dither: &mut Dither) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Shading:");
+        changed |= ui
+            .radio_value(dither, Dither::None, "Flat")
+            .on_hover_text("Each square takes the nearest color: clean areas, banding in gradients.")
+            .changed();
+        changed |= ui
+            .radio_value(dither, Dither::FloydSteinberg, "Dithered")
+            .on_hover_text("In-between shades become a fine mix of nearby colors - smoother photos, skin and skies, but more color changes to stitch. Turns off speck removal.")
+            .changed();
+        changed |= ui
+            .radio_value(dither, Dither::Ordered, "Pattern")
+            .on_hover_text("In-between shades become a regular checker-like pattern - tidier to stitch than Dithered. Turns off speck removal.")
+            .changed();
     });
     changed
 }
@@ -554,6 +587,14 @@ pub struct CrossStitchState {
     hover: String,
     /// Grid point where an in-progress backstitch drag started.
     bs_start: Option<(u32, u32)>,
+    /// Square where an in-progress shape drag started, and where the
+    /// pointer last was (the end, if the button is let go off the chart).
+    shape_anchor: Option<(usize, usize)>,
+    shape_end: (usize, usize),
+    /// Rectangles and ellipses are filled rather than outlines.
+    shape_filled: bool,
+    /// The Text tool's window.
+    text_stamp: super::text_stamp::TextStamp,
     /// The drawing tool to go back to after a one-off eyedropper pick.
     tool_before_pick: Tool,
     /// The selected rectangle (Select tool).
@@ -618,6 +659,10 @@ impl CrossStitchState {
             hoop_in: 8.0,
             hover: String::new(),
             bs_start: None,
+            shape_anchor: None,
+            shape_end: (0, 0),
+            shape_filled: false,
+            text_stamp: Default::default(),
             tool_before_pick: Tool::Full,
             selection: None,
             sel_anchor: None,
@@ -688,6 +733,83 @@ impl CrossStitchState {
             self.selection = None;
         }
         self.texture_dirty = true;
+    }
+
+    /// The squares a shape dragged from `a` to `b` covers, plus their
+    /// mirror images, clipped to the chart.
+    fn shape_preview(
+        &self,
+        shape: Shape,
+        a: (usize, usize),
+        b: (usize, usize),
+        constrain: bool,
+    ) -> Vec<(usize, usize)> {
+        let (w, h) = (self.chart.width, self.chart.height);
+        let mut cells: Vec<(usize, usize)> =
+            abyssal_thread_crossstitch::shape_cells(shape, a, b, self.shape_filled, constrain)
+                .into_iter()
+                .filter(|&(x, y)| x < w && y < h)
+                .collect();
+        let base = cells.clone();
+        for (x, y) in base {
+            if self.mirror_x {
+                cells.push((w - 1 - x, y));
+            }
+            if self.mirror_y {
+                cells.push((x, h - 1 - y));
+            }
+            if self.mirror_x && self.mirror_y {
+                cells.push((w - 1 - x, h - 1 - y));
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    /// Draws a shape in full stitches of the selected color. Returns
+    /// whether the chart changed.
+    fn draw_shape(
+        &mut self,
+        shape: Shape,
+        a: (usize, usize),
+        b: (usize, usize),
+        constrain: bool,
+    ) -> bool {
+        if self.chart.palette.is_empty() {
+            return false;
+        }
+        let sel = Some(self.selected as u16);
+        let mut changed = false;
+        for (x, y) in self.shape_preview(shape, a, b, constrain) {
+            let before = (self.chart.get(x, y), self.chart.partial(x, y).cloned());
+            self.chart.set(x, y, sel);
+            changed |= (self.chart.get(x, y), self.chart.partial(x, y).cloned()) != before;
+        }
+        changed
+    }
+
+    /// Turns a Text tool result into a piece to place, in the selected
+    /// color, following the pointer like a paste.
+    fn start_text_paste(&mut self, mask: &super::text_stamp::Mask) {
+        let Some(floss) = self.chart.palette.get(self.selected).cloned() else {
+            return;
+        };
+        self.pasting = Some(Clip {
+            width: mask.width,
+            height: mask.height,
+            cells: mask.cells.iter().map(|&on| on.then_some(0)).collect(),
+            partials: Default::default(),
+            backstitches: Vec::new(),
+            knots: Vec::new(),
+            palette: vec![floss],
+        });
+        self.tool = Tool::Select;
+        self.selection = None;
+        self.shape_anchor = None;
+        self.edit_note =
+            "Click where the text's top-left corner goes. Shift+click places it again; right-click or Esc stops."
+                .to_string();
     }
 
     /// Which selection/clipboard commands are available right now.
@@ -934,8 +1056,8 @@ fn apply_tool(state: &mut CrossStitchState, at: &PointerAt, input: &ToolInput) -
             }
             false
         }
-        // Selecting is handled by `select_input`.
-        Tool::Select | Tool::Mark => false,
+        // Selecting, marking and shapes have their own input handling.
+        Tool::Select | Tool::Mark | Tool::Shape(_) => false,
         Tool::Pick => {
             if input.clicked {
                 if let Some(i) = floss_at(chart, at) {
@@ -1058,6 +1180,9 @@ fn tool_key(tool: Tool) -> Option<(egui::Key, &'static str)> {
         Tool::Backstitch => (Key::B, "B"),
         Tool::Knot => (Key::K, "K"),
         Tool::Mark => (Key::M, "M"),
+        Tool::Shape(Shape::Line) => (Key::L, "L"),
+        Tool::Shape(Shape::Rectangle) => (Key::R, "R"),
+        Tool::Shape(Shape::Ellipse) => (Key::O, "O"),
         _ => return None,
     })
 }
@@ -1099,6 +1224,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             (Tool::Quarter, "\u{bc}", "Quarter stitch in the corner you click nearest."),
             (Tool::Backstitch, "Backstitch", "Drag between grid points (corners, edge midpoints or square centers). Right-click a line to remove it."),
             (Tool::Knot, "Knot \u{2022}", "Click a grid point to place a French knot. Right-click removes."),
+            (Tool::Shape(Shape::Line), "Line", "Drag a straight line. Hold Shift for horizontal, vertical or 45 degrees. Right-click cancels."),
+            (Tool::Shape(Shape::Rectangle), "Rectangle", "Drag a rectangle (outline, or filled with the Filled box). Hold Shift for a square. Right-click cancels."),
+            (Tool::Shape(Shape::Ellipse), "Ellipse", "Drag an ellipse (outline, or filled with the Filled box). Hold Shift for a circle. Right-click cancels."),
             (Tool::Fill, "Fill", fill_tip.as_str()),
             (Tool::Erase, "Erase", "Removes everything under the pointer."),
             (Tool::Pick, "Pick", "Eyedropper: click a square to select its color, then go back to the tool you were using. Alt+click does the same with any tool."),
@@ -1108,9 +1236,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
         let typing = ui.ctx().wants_keyboard_input();
         for (tool, label, tip) in tools {
             let allowed = match tool {
-                Tool::Full | Tool::Fill | Tool::Erase | Tool::Pick | Tool::Select | Tool::Mark => {
-                    true
-                }
+                Tool::Full
+                | Tool::Fill
+                | Tool::Erase
+                | Tool::Pick
+                | Tool::Select
+                | Tool::Mark
+                | Tool::Shape(_) => true,
                 Tool::ThreeQuarter => craft.has_triangles(),
                 _ => craft.has_part_stitches(),
             };
@@ -1142,9 +1274,30 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
                 }
                 state.tool = tool;
                 state.bs_start = None;
+                state.shape_anchor = None;
             }
         }
+        if matches!(state.tool, Tool::Shape(Shape::Rectangle | Shape::Ellipse)) {
+            ui.checkbox(&mut state.shape_filled, "Filled");
+        }
+        let text_key = !typing && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::T));
+        if ui
+            .add_enabled(!state.chart.palette.is_empty(), egui::Button::new("Text..."))
+            .on_hover_text("Type words and place them on the chart in the selected color (T).")
+            .clicked()
+            || (text_key && !state.chart.palette.is_empty())
+        {
+            state.text_stamp.open = true;
+        }
     });
+    let stamp_color = state
+        .chart
+        .palette
+        .get(state.selected)
+        .map_or([0, 0, 0], |f| f.display_rgb());
+    if let Some(mask) = state.text_stamp.show(ui.ctx(), stamp_color) {
+        state.start_text_paste(&mask);
+    }
     // Selection / clipboard commands: buttons while selecting, and the
     // usual shortcuts whenever the chart editor is showing.
     let mut command = edit::from_keyboard(ui.ctx());
@@ -1510,6 +1663,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             if released {
                 state.bs_start = None;
                 state.sel_anchor = None;
+                // A shape let go off the chart ends where the pointer
+                // last was on it.
+                if let (Tool::Shape(shape), Some(anchor)) = (state.tool, state.shape_anchor.take())
+                {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    if state.draw_shape(shape, anchor, state.shape_end, shift) {
+                        state.texture_dirty = true;
+                        modified = true;
+                    }
+                }
             }
             return;
         };
@@ -1632,6 +1795,39 @@ pub fn show(ui: &mut egui::Ui, state: &mut CrossStitchState) -> bool {
             if select_input(state, at.cell, &input, shift) {
                 state.texture_dirty = true;
                 modified = true;
+            }
+            return;
+        }
+        if let Tool::Shape(shape) = state.tool {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if input.secondary_clicked {
+                state.shape_anchor = None;
+            }
+            if input.primary_pressed {
+                state.shape_anchor = Some(at.cell);
+            }
+            state.shape_end = at.cell;
+            if let Some(anchor) = state.shape_anchor {
+                if input.primary_released {
+                    state.shape_anchor = None;
+                    if state.draw_shape(shape, anchor, at.cell, shift) {
+                        state.texture_dirty = true;
+                        modified = true;
+                    }
+                } else {
+                    let color = c32(stamp_color).gamma_multiply(0.8);
+                    for (x, y) in state.shape_preview(shape, anchor, at.cell, shift) {
+                        let (fx, fy) = (x as f32, y as f32);
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                to_screen((fx, fy)),
+                                to_screen((fx + 1.0, fy + 1.0)),
+                            ),
+                            0.0,
+                            color,
+                        );
+                    }
+                }
             }
             return;
         }
@@ -3091,5 +3287,48 @@ mod tests {
         s.tool = Tool::Erase;
         apply_tool(&mut s, &at(2.5, 2.5), &press());
         assert!(!s.chart.is_done(2, 2));
+    }
+
+    #[test]
+    fn shapes_draw_full_stitches_with_mirroring() {
+        let mut s = state();
+        s.selected = 1;
+        assert!(s.draw_shape(Shape::Line, (0, 0), (3, 3), false));
+        for i in 0..4 {
+            assert_eq!(s.chart.get(i, i), Some(1));
+        }
+        assert_eq!(s.chart.get(1, 0), None);
+        assert!(
+            !s.draw_shape(Shape::Line, (0, 0), (3, 3), false),
+            "no change twice"
+        );
+
+        let mut s = state();
+        s.mirror_x = true;
+        s.shape_filled = true;
+        s.draw_shape(Shape::Rectangle, (0, 0), (0, 1), false);
+        let filled: Vec<_> = (0..4)
+            .flat_map(|y| (0..4).map(move |x| (x, y)))
+            .filter(|&(x, y)| s.chart.get(x, y).is_some())
+            .collect();
+        assert_eq!(filled, vec![(0, 0), (3, 0), (0, 1), (3, 1)]);
+    }
+
+    #[test]
+    fn text_paste_keeps_what_is_under_the_gaps() {
+        let mut s = state();
+        s.chart.set(1, 0, Some(1));
+        s.selected = 0;
+        let mask = crate::gui::text_stamp::Mask {
+            width: 2,
+            height: 1,
+            cells: vec![true, false],
+        };
+        s.start_text_paste(&mask);
+        assert_eq!(s.tool, Tool::Select);
+        let clip = s.pasting.clone().expect("pasting");
+        assert!(s.chart.paste(&clip, 0, 0));
+        assert_eq!(s.chart.get(0, 0), Some(0));
+        assert_eq!(s.chart.get(1, 0), Some(1), "gap leaves the stitch alone");
     }
 }

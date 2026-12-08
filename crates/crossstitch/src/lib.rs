@@ -13,6 +13,7 @@ pub mod knit;
 pub mod oxs;
 pub mod profile;
 pub mod quilt;
+pub mod shapes;
 pub mod threads;
 
 pub use cgp::{is_chart_source, parse_cgp, to_cgp};
@@ -23,4 +24,5 @@ pub use chart::{
 pub use clip::{Clip, Region};
 pub use oxs::{parse_oxs, to_oxs, OxsImport};
 pub use profile::GridCraft;
+pub use shapes::{shape_cells, Shape};
 pub use threads::Catalog;

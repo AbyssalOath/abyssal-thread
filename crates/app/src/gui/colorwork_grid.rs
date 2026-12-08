@@ -15,9 +15,10 @@
 //! grid size instead of O(width * height).
 
 use super::edit::{self, EditCommand, EditState};
-use abyssal_thread_core::ColorGrid;
-use abyssal_thread_crossstitch::Region;
-use abyssal_thread_imageimport::ResizeFilter;
+use abyssal_thread_core::{ColorGrid, WorkStyle};
+use abyssal_thread_crossstitch::{Region, Shape};
+use abyssal_thread_export::{C2cStart, RowOptions};
+use abyssal_thread_imageimport::{Dither, ResizeFilter};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use image::DynamicImage;
 use std::sync::Mutex;
@@ -49,6 +50,8 @@ enum PaintMode {
     Pick,
     /// Drag a rectangle to copy, cut, move, flip or rotate.
     Select,
+    /// Drag out a line, rectangle or ellipse.
+    Shape(Shape),
 }
 
 /// A copied rectangle of a crochet grid.
@@ -56,8 +59,9 @@ enum PaintMode {
 struct GridClip {
     width: usize,
     height: usize,
-    /// Row-major.
-    cells: Vec<[u8; 3]>,
+    /// Row-major; `None` leaves the cell underneath alone (the gaps
+    /// around Text tool lettering).
+    cells: Vec<Option<[u8; 3]>>,
 }
 
 impl GridClip {
@@ -67,7 +71,7 @@ impl GridClip {
         let mut cells = Vec::with_capacity(r.width * r.height);
         for y in r.y..r.y + r.height {
             for x in r.x..r.x + r.width {
-                cells.push(grid.get(x, y));
+                cells.push(Some(grid.get(x, y)));
             }
         }
         GridClip {
@@ -83,7 +87,7 @@ impl GridClip {
         new_h: usize,
         to: impl Fn(usize, usize) -> (usize, usize),
     ) -> Self {
-        let mut cells = vec![[0; 3]; new_w * new_h];
+        let mut cells = vec![None; new_w * new_h];
         for y in 0..self.height {
             for x in 0..self.width {
                 let (nx, ny) = to(x, y);
@@ -187,6 +191,12 @@ pub struct ColorworkGridState {
     view_size: egui::Vec2,
     /// The selected rectangle (Select mode).
     selection: Option<Region>,
+    /// Cell where an in-progress shape drag started, and where the
+    /// pointer last was.
+    shape_anchor: Option<(usize, usize)>,
+    shape_end: (usize, usize),
+    shape_filled: bool,
+    text_stamp: super::text_stamp::TextStamp,
     /// Cell where an in-progress selection drag started.
     sel_anchor: Option<(usize, usize)>,
     /// A copied piece following the pointer, waiting to be placed.
@@ -218,8 +228,19 @@ pub struct ColorworkGridState {
     source_image: Option<DynamicImage>,
     colors: usize,
     filter: ResizeFilter,
+    /// Shading used when re-rendering from `source_image`.
+    dither: Dither,
     /// `Some` when this is a filet mesh chart - see `FiletColors`.
     pub filet: Option<FiletColors>,
+    /// Rows (graphgan) or corner to corner. Saved in the pattern file;
+    /// `GoblinApp::recompile_from_dsl` keeps it in step with the text.
+    pub style: WorkStyle,
+    /// How the written instructions read the chart (not saved).
+    pub c2c_start: C2cStart,
+    pub row_options: RowOptions,
+    /// The last written instructions and what they were made from, so
+    /// the open panel doesn't rebuild them every frame.
+    written_cache: Option<(u64, String)>,
     fill_threshold: u8,
     invert_threshold: bool,
 }
@@ -243,6 +264,10 @@ impl ColorworkGridState {
             scroll_to: None,
             view_size: egui::Vec2::ZERO,
             selection: None,
+            shape_anchor: None,
+            shape_end: (0, 0),
+            shape_filled: false,
+            text_stamp: Default::default(),
             sel_anchor: None,
             pasting: None,
             edit_note: String::new(),
@@ -258,7 +283,12 @@ impl ColorworkGridState {
             source_image: None,
             colors: 4,
             filter: ResizeFilter::Nearest,
+            dither: Dither::None,
             filet: None,
+            style: WorkStyle::Rows,
+            c2c_start: C2cStart::default(),
+            row_options: RowOptions::default(),
+            written_cache: None,
             fill_threshold: 128,
             invert_threshold: false,
         };
@@ -274,22 +304,15 @@ impl ColorworkGridState {
     /// editor" from the Image Import or Text Import tab. `filet` carries
     /// through Filet mode (and the threshold settings that produced this
     /// grid, so `resize_canvas` re-thresholds instead of re-quantizing).
-    pub fn from_image_import(
-        grid: ColorGrid,
-        source: DynamicImage,
-        colors: usize,
-        filter: ResizeFilter,
-        filet: Option<FiletColors>,
-        fill_threshold: u8,
-        invert_threshold: bool,
-    ) -> Self {
-        let mut state = Self::from_grid(grid);
-        state.source_image = Some(source);
-        state.colors = colors;
-        state.filter = filter;
-        state.filet = filet;
-        state.fill_threshold = fill_threshold;
-        state.invert_threshold = invert_threshold;
+    pub fn from_image_import(payload: super::image_import::GridImportPayload) -> Self {
+        let mut state = Self::from_grid(payload.grid);
+        state.dither = payload.dither;
+        state.source_image = Some(payload.source);
+        state.colors = payload.colors;
+        state.filter = payload.filter;
+        state.filet = payload.filet;
+        state.fill_threshold = payload.fill_threshold;
+        state.invert_threshold = payload.invert_threshold;
         state
     }
 
@@ -311,6 +334,72 @@ impl ColorworkGridState {
         self.texture =
             Some(ctx.load_texture("colorwork_paint_grid", image, TextureOptions::NEAREST));
         self.texture_dirty = false;
+    }
+
+    /// Written color-count instructions for this chart (C2C diagonals or
+    /// rows), or `None` for a filet chart, which has its own block/space
+    /// instructions.
+    pub fn written_instructions(&self) -> Option<String> {
+        if self.filet.is_some() {
+            return None;
+        }
+        Some(match self.style {
+            WorkStyle::C2c => abyssal_thread_export::write_c2c(&self.grid, self.c2c_start),
+            WorkStyle::Rows => {
+                abyssal_thread_export::write_row_counts(&self.grid, self.row_options)
+            }
+        })
+    }
+
+    /// `written_instructions`, reusing the last result while nothing it
+    /// depends on has changed.
+    fn written_instructions_cached(&mut self) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.grid.width, self.grid.height, &self.grid.cells).hash(&mut h);
+        (
+            self.style,
+            self.c2c_start,
+            self.row_options,
+            self.filet.is_some(),
+        )
+            .hash(&mut h);
+        let key = h.finish();
+        if let Some((k, text)) = &self.written_cache {
+            if *k == key {
+                return Some(text.clone());
+            }
+        }
+        let text = self.written_instructions()?;
+        self.written_cache = Some((key, text.clone()));
+        Some(text)
+    }
+
+    /// "C2C row 5, tile 2 of 5" / "Row 3, stitch 7" for the cell under
+    /// the pointer, in the same numbering the written instructions use.
+    fn position_note(&self, (x, y): (usize, usize)) -> String {
+        let (w, h) = (self.grid.width, self.grid.height);
+        match self.style {
+            WorkStyle::C2c => {
+                let (row, k) = abyssal_thread_export::c2c_position(w, h, self.c2c_start, (x, y));
+                let len = abyssal_thread_export::c2c_row(w, h, self.c2c_start, row).len();
+                // Even-numbered rows are read downward, so count from the
+                // other end.
+                let k = if row % 2 == 1 { len - 1 - k } else { k };
+                format!("C2C row {}, tile {} of {len}", row + 1, k + 1)
+            }
+            WorkStyle::Rows => {
+                let o = self.row_options;
+                let n = if o.from_bottom { h - 1 - y } else { y };
+                let from_right = if o.flat && n % 2 == 1 {
+                    !o.first_from_right
+                } else {
+                    o.first_from_right
+                };
+                let stitch = if from_right { w - x } else { x + 1 };
+                format!("Row {}, stitch {stitch}", n + 1)
+            }
+        }
     }
 
     /// Forces the cached texture to be rebuilt next frame. Call this after
@@ -433,7 +522,7 @@ impl ColorworkGridState {
                     self.texture_dirty = true;
                 }
                 PaintMode::Bucket => self.flood_fill(cx, cy, color),
-                PaintMode::Pick | PaintMode::Select => continue,
+                PaintMode::Pick | PaintMode::Select | PaintMode::Shape(_) => continue,
             }
             changed = true;
         }
@@ -487,7 +576,9 @@ impl ColorworkGridState {
                 if tx >= self.grid.width || ty >= self.grid.height {
                     continue;
                 }
-                let c = fit(clip.cells[cy * clip.width + cx]);
+                let Some(c) = clip.cells[cy * clip.width + cx].map(fit) else {
+                    continue;
+                };
                 if self.grid.get(tx, ty) != c {
                     self.grid.set(tx, ty, c);
                     changed = true;
@@ -547,7 +638,7 @@ impl ColorworkGridState {
                 let blank = GridClip {
                     width: r.width,
                     height: r.height,
-                    cells: vec![bg; r.width * r.height],
+                    cells: vec![Some(bg); r.width * r.height],
                 };
                 self.paste(&blank, r.x, r.y)
             }
@@ -584,7 +675,7 @@ impl ColorworkGridState {
                     &GridClip {
                         width: r.width,
                         height: r.height,
-                        cells: vec![bg; r.width * r.height],
+                        cells: vec![Some(bg); r.width * r.height],
                     },
                     r.x,
                     r.y,
@@ -647,6 +738,69 @@ impl ColorworkGridState {
         false
     }
 
+    /// The cells a shape dragged from `a` to `b` covers, plus mirror
+    /// images, clipped to the grid.
+    fn shape_cells(
+        &self,
+        shape: Shape,
+        a: (usize, usize),
+        b: (usize, usize),
+        constrain: bool,
+    ) -> Vec<(usize, usize)> {
+        let (w, h) = (self.grid.width, self.grid.height);
+        let mut cells = Vec::new();
+        for (x, y) in
+            abyssal_thread_crossstitch::shape_cells(shape, a, b, self.shape_filled, constrain)
+        {
+            if x < w && y < h {
+                cells.extend(self.mirrored_cells(x, y));
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    /// Paints a shape in the selected color. Returns whether the grid
+    /// changed.
+    fn draw_shape(
+        &mut self,
+        shape: Shape,
+        a: (usize, usize),
+        b: (usize, usize),
+        constrain: bool,
+    ) -> bool {
+        let color = self.palette[self.selected];
+        let mut changed = false;
+        for (x, y) in self.shape_cells(shape, a, b, constrain) {
+            if self.grid.get(x, y) != color {
+                self.grid.set(x, y, color);
+                changed = true;
+            }
+        }
+        if changed {
+            self.texture_dirty = true;
+        }
+        changed
+    }
+
+    /// Turns a Text tool result into a piece to place in the selected
+    /// color, following the pointer like a paste.
+    fn start_text_paste(&mut self, mask: &super::text_stamp::Mask) {
+        let color = self.palette[self.selected];
+        self.pasting = Some(GridClip {
+            width: mask.width,
+            height: mask.height,
+            cells: mask.cells.iter().map(|&on| on.then_some(color)).collect(),
+        });
+        self.paint_mode = PaintMode::Select;
+        self.selection = None;
+        self.shape_anchor = None;
+        self.edit_note =
+            "Click where the text's top-left corner goes. Shift+click places it again; right-click or Esc stops."
+                .to_string();
+    }
+
     fn fill_all(&mut self, color: [u8; 3]) {
         for cell in self.grid.cells.iter_mut() {
             *cell = color;
@@ -706,7 +860,11 @@ impl ColorworkGridState {
                     colors.block,
                     colors.space,
                 ),
-                None => abyssal_thread_imageimport::quantize(&resized, self.colors),
+                None => abyssal_thread_imageimport::quantize_dithered(
+                    &resized,
+                    self.colors,
+                    self.dither,
+                ),
             };
             // Refresh the palette to match what's actually achievable at
             // the new size/color count - safe to do here (unlike on every
@@ -735,6 +893,80 @@ impl ColorworkGridState {
         self.grid = new_grid;
         self.texture_dirty = true;
     }
+}
+
+/// "Worked as" choice plus the written color-count instructions, with
+/// their reading options, a copyable preview and an export button.
+/// Returns whether the work style changed (the pattern text must follow).
+fn show_written_panel(ui: &mut egui::Ui, state: &mut ColorworkGridState) -> bool {
+    let mut style_changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Worked as:");
+        style_changed |= ui
+            .radio_value(&mut state.style, WorkStyle::Rows, "Rows")
+            .on_hover_text("Graphgan / tapestry: one square is one stitch, worked row by row.")
+            .changed();
+        style_changed |= ui
+            .radio_value(&mut state.style, WorkStyle::C2c, "Corner to corner (C2C)")
+            .on_hover_text(
+                "One square is one tile (ch 3 + 3 dc), worked in diagonal rows from a \
+                 bottom corner. Saved with the pattern.",
+            )
+            .changed();
+    });
+    egui::CollapsingHeader::new("Written instructions")
+        .id_salt("colorwork_written_instructions")
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| match state.style {
+                WorkStyle::C2c => {
+                    ui.label("Start at the bottom:");
+                    ui.radio_value(&mut state.c2c_start, C2cStart::BottomRight, "right corner");
+                    ui.radio_value(&mut state.c2c_start, C2cStart::BottomLeft, "left corner");
+                }
+                WorkStyle::Rows => {
+                    let o = &mut state.row_options;
+                    ui.label("Row 1 is the");
+                    ui.radio_value(&mut o.from_bottom, true, "bottom");
+                    ui.radio_value(&mut o.from_bottom, false, "top");
+                    ui.label("row, read from the");
+                    ui.radio_value(&mut o.first_from_right, true, "right");
+                    ui.radio_value(&mut o.first_from_right, false, "left");
+                    ui.separator();
+                    ui.radio_value(&mut o.flat, true, "Flat (turn each row)");
+                    ui.radio_value(&mut o.flat, false, "In the round");
+                }
+            });
+            let Some(mut text) = state.written_instructions_cached() else {
+                return;
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("colorwork_written_scroll")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace)
+                            .interactive(false),
+                    );
+                });
+            ui.horizontal(|ui| {
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+                if ui.button("Export written instructions...").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Text", &["txt"])
+                        .set_file_name("instructions.txt")
+                        .save_file()
+                    {
+                        let _ = std::fs::write(&path, &text);
+                    }
+                }
+                ui.weak("Also included in the PDF and in Export legend.");
+            });
+        });
+    style_changed
 }
 
 /// Foundation chain count + written block/space row instructions for a
@@ -817,7 +1049,11 @@ pub fn show(
     match state.size_mode {
         SizeMode::Stitches => {
             ui.horizontal(|ui| {
-                ui.label("Width (stitches):");
+                ui.label(if state.style == WorkStyle::C2c {
+                    "Width (tiles):"
+                } else {
+                    "Width (stitches):"
+                });
                 dims_changed |= ui
                     .add(egui::Slider::new(&mut state.pending_width, 1..=400))
                     .changed();
@@ -826,7 +1062,11 @@ pub fn show(
                     .changed();
             });
             ui.horizontal(|ui| {
-                ui.label("Height (rows):");
+                ui.label(if state.style == WorkStyle::C2c {
+                    "Height (tiles):"
+                } else {
+                    "Height (rows):"
+                });
                 dims_changed |= ui
                     .add(egui::Slider::new(&mut state.pending_height, 1..=400))
                     .changed();
@@ -880,6 +1120,7 @@ pub fn show(
                     .add(egui::Slider::new(&mut state.colors, 1..=16))
                     .changed();
             });
+            colors_changed |= super::crossstitch_grid::dither_ui(ui, &mut state.dither);
         }
         if colors_changed {
             let (w, h) = (state.pending_width as usize, state.pending_height as usize);
@@ -892,6 +1133,8 @@ pub fn show(
     let est_h_in = state.grid.height as f32 / state.rows_per_in();
     let unit = if state.filet.is_some() {
         "Block count"
+    } else if state.style == WorkStyle::C2c {
+        "Tile count"
     } else {
         "Stitch count"
     };
@@ -905,6 +1148,9 @@ pub fn show(
 
     if let Some(colors) = state.filet {
         show_filet_panel(ui, colors, &state.grid);
+    } else {
+        ui.separator();
+        modified |= show_written_panel(ui, state);
     }
 
     ui.separator();
@@ -1038,6 +1284,42 @@ pub fn show(
         ui.radio_value(&mut state.paint_mode, PaintMode::Select, "Select")
             .on_hover_text("Drag a rectangle, then copy (Ctrl+C), cut (Ctrl+X), delete (Del), flip or rotate it. Ctrl+V pastes. Cut and Delete leave the background color (the most-used one).");
     });
+    ui.horizontal(|ui| {
+        ui.label("Shapes:");
+        let shapes = [
+            (Shape::Line, "Line", "Drag a straight line. Hold Shift for horizontal, vertical or 45 degrees. Right-click cancels."),
+            (Shape::Rectangle, "Rectangle", "Drag a rectangle. Hold Shift for a square. Right-click cancels."),
+            (Shape::Ellipse, "Ellipse", "Drag an ellipse. Hold Shift for a circle. Right-click cancels."),
+        ];
+        for (shape, label, tip) in shapes {
+            if ui
+                .radio(state.paint_mode == PaintMode::Shape(shape), label)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                state.paint_mode = PaintMode::Shape(shape);
+                state.shape_anchor = None;
+            }
+        }
+        if matches!(
+            state.paint_mode,
+            PaintMode::Shape(Shape::Rectangle | Shape::Ellipse)
+        ) {
+            ui.checkbox(&mut state.shape_filled, "Filled");
+        }
+        ui.separator();
+        if ui
+            .button("Text...")
+            .on_hover_text("Type words and place them on the grid in the selected color.")
+            .clicked()
+        {
+            state.text_stamp.open = true;
+        }
+    });
+    let stamp_color = state.palette[state.selected];
+    if let Some(mask) = state.text_stamp.show(ui.ctx(), stamp_color) {
+        state.start_text_paste(&mask);
+    }
     if state.paint_mode != PaintMode::Select {
         state.selection = None;
         state.pasting = None;
@@ -1208,6 +1490,12 @@ pub fn show(
         else {
             if ui.input(|i| i.pointer.primary_released()) {
                 state.sel_anchor = None;
+                if let (PaintMode::Shape(shape), Some(anchor)) =
+                    (state.paint_mode, state.shape_anchor.take())
+                {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    modified |= state.draw_shape(shape, anchor, state.shape_end, shift);
+                }
             }
             return;
         };
@@ -1216,6 +1504,54 @@ pub fn show(
             ((local.x / cell) as usize).min(state.grid.width - 1),
             ((local.y / cell) as usize).min(state.grid.height - 1),
         );
+
+        // Where the pointer is in working order: the C2C diagonal (or the
+        // row) is outlined, with its number beside the pointer.
+        if state.filet.is_none() && !(panning || response.dragged()) {
+            let guide = egui::Stroke::new(1.5_f32, Color32::from_rgb(255, 170, 40));
+            let cell_rect = |x: usize, y: usize| {
+                egui::Rect::from_min_size(
+                    rect.min + egui::vec2(x as f32 * cell, y as f32 * cell),
+                    egui::vec2(cell, cell),
+                )
+            };
+            match state.style {
+                WorkStyle::C2c => {
+                    let (row, _) = abyssal_thread_export::c2c_position(
+                        state.grid.width,
+                        state.grid.height,
+                        state.c2c_start,
+                        (cx, cy),
+                    );
+                    for (x, y) in abyssal_thread_export::c2c_row(
+                        state.grid.width,
+                        state.grid.height,
+                        state.c2c_start,
+                        row,
+                    ) {
+                        ui.painter()
+                            .rect_stroke(cell_rect(x, y).shrink(1.0), 0.0, guide);
+                    }
+                }
+                WorkStyle::Rows => {
+                    let row = egui::Rect::from_min_max(
+                        cell_rect(0, cy).min,
+                        cell_rect(state.grid.width - 1, cy).max,
+                    );
+                    ui.painter().rect_stroke(row, 0.0, guide);
+                }
+            }
+            let note = state.position_note((cx, cy));
+            let galley = ui.painter().layout_no_wrap(
+                note,
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            let at = pos + egui::vec2(16.0, 16.0);
+            let bg = egui::Rect::from_min_size(at, galley.size()).expand(3.0);
+            ui.painter().rect_filled(bg, 3.0, Color32::from_black_alpha(190));
+            ui.painter().galley(at, galley, Color32::WHITE);
+        }
 
         // Eyedropper: the Pick mode, or Alt+click in any mode.
         if response.clicked() && (alt || state.paint_mode == PaintMode::Pick) {
@@ -1232,7 +1568,9 @@ pub fn show(
             if let Some(clip) = &state.pasting {
                 for y in 0..clip.height {
                     for x in 0..clip.width {
-                        let [r, g, b] = clip.cells[y * clip.width + x];
+                        let Some([r, g, b]) = clip.cells[y * clip.width + x] else {
+                            continue;
+                        };
                         let min = to_screen(cx + x, cy + y);
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(min, egui::vec2(cell, cell)),
@@ -1261,6 +1599,43 @@ pub fn show(
             return;
         }
 
+        if let PaintMode::Shape(shape) = state.paint_mode {
+            let (shift, pressed, released) = ui.input(|i| {
+                (
+                    i.modifiers.shift,
+                    response.hovered() && i.pointer.primary_pressed(),
+                    i.pointer.primary_released(),
+                )
+            });
+            if response.secondary_clicked() {
+                state.shape_anchor = None;
+            }
+            if pressed && !alt {
+                state.shape_anchor = Some((cx, cy));
+            }
+            state.shape_end = (cx, cy);
+            if let Some(anchor) = state.shape_anchor {
+                if released {
+                    state.shape_anchor = None;
+                    modified |= state.draw_shape(shape, anchor, (cx, cy), shift);
+                } else {
+                    let [r, g, b] = stamp_color;
+                    let color = Color32::from_rgb(r, g, b).gamma_multiply(0.8);
+                    for (x, y) in state.shape_cells(shape, anchor, (cx, cy), shift) {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                rect.min + egui::vec2(x as f32 * cell, y as f32 * cell),
+                                egui::vec2(cell, cell),
+                            ),
+                            0.0,
+                            color,
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
         let pointer_down = ui.input(|i| i.pointer.primary_down());
         // Bucket fill only triggers on a discrete click, never while
         // dragging - continuously re-flood-filling on every drag frame
@@ -1269,7 +1644,7 @@ pub fn show(
         let painting = match state.paint_mode {
             PaintMode::Pixel => response.hovered() && (pointer_down || response.clicked()),
             PaintMode::Bucket => response.clicked(),
-            PaintMode::Pick | PaintMode::Select => false,
+            PaintMode::Pick | PaintMode::Select | PaintMode::Shape(_) => false,
         };
         if painting && !alt && state.paint_at(cx, cy) {
             modified = true;
@@ -1438,7 +1813,7 @@ mod tests {
         let clip = GridClip {
             width: 2,
             height: 1,
-            cells: vec![[30, 30, 30], [220, 220, 220]],
+            cells: vec![Some([30, 30, 30]), Some([220, 220, 220])],
         };
         s.paste(&clip, 0, 0);
         assert_eq!(s.grid.cells, vec![[0, 0, 0], W]);
@@ -1453,5 +1828,70 @@ mod tests {
         assert_eq!(s.grid.cells, vec![R, W, R]);
         assert!(!s.replace_color(B, R), "nothing left to replace");
         assert!(!s.replace_color(W, W));
+    }
+
+    #[test]
+    fn hover_position_matches_the_written_numbering() {
+        // 3 wide x 2 high, C2C from the bottom right.
+        let mut s = state(3, 2);
+        s.style = WorkStyle::C2c;
+        assert_eq!(s.position_note((2, 1)), "C2C row 1, tile 1 of 1");
+        // Row 2 is read downward: the top tile comes first.
+        assert_eq!(s.position_note((2, 0)), "C2C row 2, tile 1 of 2");
+        assert_eq!(s.position_note((1, 1)), "C2C row 2, tile 2 of 2");
+        assert_eq!(s.position_note((0, 0)), "C2C row 4, tile 1 of 1");
+
+        s.style = WorkStyle::Rows;
+        // Row 1 = bottom row, read from the right.
+        assert_eq!(s.position_note((2, 1)), "Row 1, stitch 1");
+        // Row 2 = top row, read from the left.
+        assert_eq!(s.position_note((0, 0)), "Row 2, stitch 1");
+    }
+
+    #[test]
+    fn written_instructions_follow_the_style_and_skip_filet() {
+        let mut s = state(3, 2);
+        assert!(s
+            .written_instructions()
+            .unwrap()
+            .starts_with("Worked in rows"));
+        s.style = WorkStyle::C2c;
+        assert!(s
+            .written_instructions()
+            .unwrap()
+            .starts_with("Corner to corner"));
+        let cached = s.written_instructions_cached().unwrap();
+        assert!(s.paint_at(0, 0));
+        assert_ne!(s.written_instructions_cached().unwrap(), cached);
+        s.filet = Some(FiletColors { block: R, space: W });
+        assert!(s.written_instructions().is_none());
+    }
+
+    #[test]
+    fn shapes_paint_the_selected_color_with_mirroring() {
+        let mut s = state(5, 5);
+        s.mirror_y = true;
+        assert!(s.draw_shape(Shape::Rectangle, (0, 0), (4, 1), false));
+        // Outline rows 0-1 and their mirror, rows 3-4.
+        assert_eq!(s.grid.get(2, 0), R);
+        assert_eq!(s.grid.get(2, 4), R);
+        assert_eq!(s.grid.get(0, 3), R);
+        assert_eq!(s.grid.get(2, 2), W, "middle row untouched");
+        assert!(!s.draw_shape(Shape::Rectangle, (0, 0), (4, 1), false));
+    }
+
+    #[test]
+    fn text_paste_only_paints_the_letters() {
+        let mut s = state(3, 1);
+        s.grid.set(1, 0, B);
+        let mask = crate::gui::text_stamp::Mask {
+            width: 3,
+            height: 1,
+            cells: vec![true, false, true],
+        };
+        s.start_text_paste(&mask);
+        let clip = s.pasting.clone().expect("pasting");
+        assert!(s.paste(&clip, 0, 0));
+        assert_eq!(s.grid.cells, vec![R, B, R]);
     }
 }

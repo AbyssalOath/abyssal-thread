@@ -626,6 +626,7 @@ pub fn show(
                 filet: state.filet_colors(),
                 fill_threshold: state.fill_threshold,
                 invert_threshold: state.invert_threshold,
+                dither: abyssal_thread_imageimport::Dither::None,
                 chart: state.chart.clone().map(|c| (c, state.convert)),
             });
         }

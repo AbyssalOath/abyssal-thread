@@ -5,6 +5,46 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Corner-to-corner (C2C) crochet.** In a crochet colorwork grid, choose
+  *Worked as: Corner to corner (C2C)*. Sizes are counted in tiles, the
+  diagonal row under the pointer is outlined with its row and tile
+  number, and the pattern gets written C2C instructions: where to
+  increase and decrease, then each diagonal row's tile colors (odd rows
+  read up, even rows down), starting from the bottom-right or
+  bottom-left corner. The choice is saved in the pattern file
+  (`COLORGRID: 30x20 C2C`).
+- **Written color counts for row-worked colorwork** (graphgan /
+  tapestry): "Row 1 (from right): 5 A, 3 B, 22 A". Choose whether row 1
+  is the bottom or top row, which side it starts from, and flat (turning)
+  or in the round. Shown under *Written instructions* in the Grid tab,
+  with Copy and Export, and added to the PDF and the legend export.
+- **Line, Rectangle and Ellipse tools** in the chart editor (L, R, O) and
+  the crochet grid: drag with a live preview, Shift for straight lines,
+  squares and circles, outline or *Filled*, mirroring respected, one undo
+  step per shape.
+- **Text tool** (T / *Text...*) in both editors: type words, pick a
+  bundled font, bold/italic, line height in squares and thickness, then
+  place the lettering like a paste. Only the letters are drawn; the
+  squares around them are left alone.
+- **Picture adjustments** when converting a picture: brightness,
+  contrast, saturation and trimming each edge, with Reset. The adjusted
+  picture is what the editors re-render from when you resize later.
+- **Dithering** for picture conversion (*Shading*: Flat, Dithered,
+  Pattern) in every craft, including when re-rendering from the Grid tab
+  or chart editor.
+- **Compare color counts**: thumbnails of the picture at several color
+  counts; click one to use it.
+
+### Changed
+- Very large pictures are scaled to 2048 px on their long side when
+  loaded (charts are at most a few hundred squares across), which keeps
+  the adjustment sliders responsive.
+
+### Fixed
+- Patterns with more than 26 colors no longer reuse letters in the color
+  legend and PDF key (after Z come AA, AB, ...).
+
 ## [0.3.0] - 2026-12-07
 
 ### Fixed

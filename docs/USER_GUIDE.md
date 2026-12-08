@@ -27,6 +27,24 @@ to start:
 - **Open a file** - a `.cgp` pattern, or an `.oxs` chart from
   MacStitch, WinStitch or KXStitch.
 
+### Converting a picture
+
+After choosing a picture:
+
+- **Adjust picture** - brightness, contrast and saturation, and trim
+  each edge to crop the picture before it's converted. **Reset** undoes
+  them all.
+- **Shading** - *Flat* gives each square its nearest color. *Dithered*
+  turns in-between shades into a fine mix of nearby colors (smoother
+  photos, skin and skies, but more color changes); *Pattern* uses a
+  regular checker-like mix that's tidier to stitch. Both turn off speck
+  removal, which would otherwise erase the mix.
+- **Compare color counts** - the picture converted at several color
+  counts side by side. Click one to use it.
+
+Charts also have **Leave background empty**, which leaves the
+picture's background unstitched.
+
 Your recent patterns are listed in the picker too, and under
 **File > Open Recent**. The [`examples`](../examples/) folder has a
 starter pattern for crochet, cross stitch, knitting, quilting and fuse
@@ -43,6 +61,9 @@ fabric or board, and its colors.
 | Tool | Key | What it does |
 |---|---|---|
 | Draw / Full | D | Click or drag to place stitches (beads, drills...). Right-click removes. |
+| Line | L | Drag a straight line. Hold Shift for horizontal, vertical or 45 degrees. |
+| Rectangle | R | Drag a rectangle; tick **Filled** for a solid one. Shift makes a square. |
+| Ellipse | O | Drag an ellipse; tick **Filled** for a solid one. Shift makes a circle. |
 | Fill | F | Fills the connected area of one color. Right-click empties it. |
 | Erase | E | Removes everything under the pointer. |
 | Pick | I | Eyedropper: click a square to select its color. Alt+click does this from any tool. |
@@ -50,6 +71,16 @@ fabric or board, and its colors.
 | Backstitch | B | Drag between grid points. Right-click a line to remove it. Cross stitch only. |
 | Knot | K | Click a grid point for a French knot. Cross stitch only. |
 | Mark done | M | Stitching mode - see below. |
+
+Shapes show a preview while you drag and are drawn when you let go;
+right-click while dragging cancels. They use full stitches in the selected
+color and follow mirroring.
+
+**Text...** (T) opens a window where you type words, pick a font, bold or
+italic, the line height in squares and the letter thickness. Click
+**Place on chart**, then click the chart where the text's top-left corner
+goes (Shift+click places another copy; right-click or Esc stops). Only
+the letters are stitched - the squares between them keep what they had.
 
 Cross stitch also has half, three-quarter and quarter stitches. Quilting
 has a **Triangle (HST)** tool for half-square triangles.
@@ -125,8 +156,9 @@ A crochet pattern is either:
   loose and red is stretched, so you can spot shaping problems before you
   crochet them.
 - **Colorwork** - a picture worked as a grid of colored stitches
-  (graphgan, tapestry, C2C) - or **filet**, blocks and spaces. Paint it in
-  the **Grid** tab. Filet patterns also get written row instructions.
+  (graphgan, tapestry) or tiles (corner to corner, C2C) - or **filet**,
+  blocks and spaces. Paint it in the **Grid** tab. All of them get written
+  instructions.
 
 ### The Grid tab
 
@@ -135,12 +167,29 @@ to change it, right-click to delete it, and use **+** to add one.
 
 For **colorwork**, paint cells with the selected color. The tools match the
 chart editor: Pick (eyedropper), Select (copy, cut, paste, flip, rotate),
-mirror drawing, zoom and pan. Because every crochet cell holds a color,
+Line, Rectangle and Ellipse shapes, Text..., mirror drawing, zoom and pan. Because every crochet cell holds a color,
 Cut and Delete leave the grid's background color (its most-used color).
 
 Set your **gauge** (stitches and rows per 4 in, or per 10 cm) so the
 finished size is right. You can size a grid by stitch count or by the
 finished size you want.
+
+**Worked as** says how the grid is crocheted:
+
+- **Rows** - one square is one stitch (graphgan, tapestry). Open
+  **Written instructions** for color counts per row, such as
+  `Row 1 (from right): 5 A, 3 B, 22 A`. Choose whether row 1 is the bottom
+  or the top row, which side it starts from, and whether you turn every
+  row (flat) or work in the round.
+- **Corner to corner (C2C)** - one square is one tile (ch 3 + 3 dc),
+  worked in diagonal rows from a bottom corner. Point at a square to see
+  its diagonal row outlined and numbered. The written instructions say
+  where to increase and decrease, then list each row's tile colors: odd
+  rows are read up the diagonal, even rows down it. Pick the bottom-right
+  or bottom-left starting corner.
+
+Letters (A, B, C...) match the color key. The written instructions are
+also added to the PDF and to **Export legend**.
 
 ## The pattern language
 
@@ -245,8 +294,10 @@ Use Cmd instead of Ctrl on macOS.
 - **Shortcuts don't work while typing.** Undo, copy and paste go to the
   text box while one has the cursor. Click the chart first.
 - **My chart's colors look off.** Picture conversion picks the nearest
-  colors from the thread or bead catalog. Try fewer colors, or **Remove
-  specks**, or replace colors by hand (right-click a color).
+  colors from the thread or bead catalog. Try **Adjust picture** (more
+  contrast or saturation often helps), **Compare color counts**, fewer
+  colors, **Remove specks**, or replace colors by hand (right-click a
+  color).
 - **Printed squares are the wrong size.** In your PDF viewer's print
   dialog, print at 100% / "actual size", not "fit to page".
 - **Something else?** Use **Help > Report a Problem**. A pattern file that

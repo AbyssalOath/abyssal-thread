@@ -18,10 +18,12 @@ pub enum Token {
         name: String,
         body: String,
     },
-    /// `COLORGRID: WxH` header, starting an image-derived colorwork block.
+    /// `COLORGRID: WxH [C2C]` header, starting an image-derived colorwork
+    /// block; the optional suffix says how it's worked.
     ColorGridHeader {
         width: u32,
         height: u32,
+        style: abyssal_thread_core::WorkStyle,
     },
     /// `ROW n: <hex> <hex> ...` - one row of a colorwork block. `hex`
     /// entries are bare 6-digit hex colors (no leading `#`, deliberately -
@@ -92,7 +94,17 @@ pub fn tokenize(src: &str) -> Result<Vec<Spanned>, ParseError> {
         // `ROW` lines use `#` at all - hex colors are written bare (no
         // leading `#`) specifically to avoid colliding with the comment syntax.
         if let Some(rest) = content.strip_prefix("COLORGRID:") {
-            let dims = rest.trim();
+            let mut parts = rest.split_whitespace();
+            let dims = parts.next().unwrap_or("");
+            let tag = parts.collect::<Vec<_>>().join(" ");
+            let style = abyssal_thread_core::WorkStyle::from_file_tag(&tag).ok_or_else(|| {
+                ParseError::Invalid(
+                    format!(
+                        "unknown COLORGRID style '{tag}' (leave it off for rows, or write C2C)"
+                    ),
+                    line,
+                )
+            })?;
             let (w_str, h_str) = dims
                 .split_once('x')
                 .ok_or(ParseError::UnexpectedEof("'WxH' after COLORGRID:"))?;
@@ -105,7 +117,11 @@ pub fn tokenize(src: &str) -> Result<Vec<Spanned>, ParseError> {
                 .parse()
                 .map_err(|_| ParseError::InvalidNumber(h_str.trim().to_string(), line))?;
             tokens.push(Spanned {
-                token: Token::ColorGridHeader { width, height },
+                token: Token::ColorGridHeader {
+                    width,
+                    height,
+                    style,
+                },
                 line,
             });
             tokens.push(Spanned {
