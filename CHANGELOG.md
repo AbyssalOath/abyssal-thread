@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 - **Corner-to-corner (C2C) crochet.** In a crochet colorwork grid, choose
   *Worked as: Corner to corner (C2C)*. Sizes are counted in tiles, the

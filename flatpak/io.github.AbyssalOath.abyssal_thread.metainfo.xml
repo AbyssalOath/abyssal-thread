@@ -52,6 +52,18 @@
     <display_length compare="ge">768</display_length>
   </requires>
   <releases>
+    <release version="0.4.0" date="2026-12-08">
+      <description>
+        <p>Corner-to-corner crochet, written color counts, drawing tools and better picture conversion.</p>
+        <ul>
+          <li>Corner-to-corner (C2C) crochet charts with written diagonal-row instructions</li>
+          <li>Written color counts for every row of a colorwork chart, in the app and the PDF</li>
+          <li>Line, rectangle, ellipse and text tools</li>
+          <li>Brightness, contrast, saturation and cropping when converting a picture</li>
+          <li>Dithered shading and a side-by-side comparison of color counts</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-07">
       <description>
         <p>A menu bar, a new dark theme, and a print dialog with page counts.</p>

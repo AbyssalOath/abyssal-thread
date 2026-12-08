@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icons/abyssal-thread-icon.png" alt="Abyssal CDG Creator icon" width="256">
+  <img src="assets/icons/abyssal-thread-icon.png" alt="Abyssal Thread icon" width="256">
 </p>
 
 <h1 align="center">Abyssal Thread</h1>

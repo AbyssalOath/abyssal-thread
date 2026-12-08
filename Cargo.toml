@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "A crochet and cross-stitch CAD tool: DSL/paint grid -> 3D model -> chart/print export"
 repository = "https://github.com/AbyssalOath/abyssal-thread"

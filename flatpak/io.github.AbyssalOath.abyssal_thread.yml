@@ -40,7 +40,7 @@ modules:
       # swap it for the release tag:
       #   - type: git
       #     url: https://github.com/AbyssalOath/abyssal-thread.git
-      #     tag: v0.3.0
+      #     tag: v0.4.0
       #     commit: <that tag's full commit hash>
       - type: dir
         path: ..
